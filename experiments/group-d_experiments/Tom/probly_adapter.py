@@ -5,6 +5,7 @@ import hashlib
 import numpy as np
 from .models import ModelAdapter
 
+
 class ProblyModelWrapper:
     TRANSFORMATIONS = {"dropout": "probly.transformation.dropout.torch", "ensemble": "probly.transformation.ensemble.torch",
       "credal_wrapper": "probly.representer", "credal_ensembling": "probly.representer", "laplace": "probly.predictor.laplace", "evidential": "probly.method.evidential"}
@@ -75,6 +76,7 @@ class ProblyModelWrapper:
 
     def predict(self, x, notion="total", target_class=0):
         return self.predict_from_samples(self.predict_samples(x), notion, target_class)
+
 
     @staticmethod
     def predict_from_samples(a, notion="total", target_class=0):
