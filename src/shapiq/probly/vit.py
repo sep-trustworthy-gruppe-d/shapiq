@@ -3,13 +3,17 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from math import isqrt
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from .maskers import CallableMasker
 from .plot import player_images
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 _METHODS = ("dropout", "dropconnect", "ensemble")
 
@@ -39,6 +43,32 @@ def _make_head(torch: Any, vit: Any) -> Any:
     return Head()
 
 
+def _share_dropout(torch: Any, module: Any) -> None:
+    """Replace the dropout layers of a module so that one random mask is shared by the whole batch.
+
+    The coalitions of a batch then see the same random model, as the mask no longer depends on
+    the size of the batch or the position in it.
+    """
+
+    class SharedDropout(torch.nn.Module):
+        """Dropout with the same mask for every row of the batch."""
+
+        def __init__(self, p: float) -> None:
+            super().__init__()
+            self.p = p
+
+        def forward(self, x: Any) -> Any:
+            if not self.training or self.p == 0:
+                return x
+            keep = torch.rand(x.shape[1:], dtype=x.dtype, device=x.device) >= self.p
+            return x * keep / (1 - self.p)
+
+    for parent in list(module.modules()):
+        for name, child in list(parent.named_children()):
+            if isinstance(child, torch.nn.Dropout):
+                setattr(parent, name, SharedDropout(child.p))
+
+
 class ProblyViT:
     """The vision transformer of shapiq (``ViTTokenModel``) as a probly model.
 
@@ -66,6 +96,7 @@ class ProblyViT:
         *,
         method: str = "dropout",
         n_samples: int = 8,
+        random_state: int | None = 0,
         token_model: Any = None,
         **method_kwargs: Any,
     ) -> None:
@@ -78,6 +109,10 @@ class ProblyViT:
                 the weights during training, which shifts the predictions of a pretrained model,
                 and an ensemble resets its members' weights, so train them first.
             n_samples: Forward passes per prediction (ensembles use one per member instead).
+            random_state: Fixes the random masks of the ``n_samples`` passes. Every coalition then
+                sees the same random models, so the game is deterministic: results repeat, and
+                the values add up exactly to the uncertainty of the whole image. ``None`` draws new
+                masks for every prediction (the game is then noisy).
             token_model: An existing ``shapiq_games.vision._vit.ViTTokenModel`` to reuse. By
                 default one is loaded.
             **method_kwargs: Passed to the probly transformation, e.g. ``p=0.1`` for dropout or
@@ -116,6 +151,9 @@ class ProblyViT:
         self.model = transform(_make_head(torch, vit), **method_kwargs)
         # an ensemble is a list of members, any other probly model is sampled repeatedly
         is_ensemble = isinstance(self.model, torch.nn.ModuleList)
+        if random_state is not None and not is_ensemble:
+            _share_dropout(torch, self.model)
+        self._seed = random_state
         self._members = list(self.model) if is_ensemble else [self.model] * n_samples
         for member in self._members:
             member.train()  # keep random layers such as dropout active
@@ -135,12 +173,27 @@ class ProblyViT:
         with self._torch.no_grad():
             return self._vit.vit.embeddings(pixels)[0].numpy()
 
+    @contextmanager
+    def _fixed_rng(self, sample: int) -> Iterator[None]:
+        """Seed the RNG for one sample and restore it afterwards (no seed: do nothing)."""
+        if self._seed is None:
+            yield
+            return
+        with self._torch.random.fork_rng(devices=[]):
+            self._torch.manual_seed(self._seed + sample)
+            yield
+
     def predict_samples(self, tokens: np.ndarray) -> np.ndarray:
         """Return class probabilities of shape ``(n_samples, n_inputs, n_classes)``."""
         torch = self._torch
         inputs = torch.as_tensor(tokens, dtype=torch.float32)
+        samples = []
         with torch.no_grad():
-            return np.stack([torch.softmax(m(inputs), dim=-1).numpy() for m in self._members])
+            for i, member in enumerate(self._members):
+                # with a seed every call sees the same random model; the global RNG stays untouched
+                with self._fixed_rng(i):
+                    samples.append(torch.softmax(member(inputs), dim=-1).numpy())
+        return np.stack(samples)
 
     def predicted_class(self, image: Any) -> tuple[str, float]:
         """Return the name and mean probability of the class the model predicts for an image."""

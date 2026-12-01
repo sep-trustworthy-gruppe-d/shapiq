@@ -88,7 +88,8 @@ class ProblyExplainer(Explainer):
             index: The interaction index, e.g. ``"SV"``, ``"k-SII"``, ``"FSII"``.
             max_order: The highest interaction order.
             batch_size: Number of coalitions passed to the model at once.
-            random_state: The random state.
+            random_state: The seed of the approximator, i.e. which coalitions it samples. Set it
+                to repeat a run. Not needed for ``approximator="exact"``.
             verbose: Whether to show a progress bar.
 
         Raises:
@@ -149,7 +150,8 @@ class ProblyExplainer(Explainer):
             x: The input, in the form the model's ``prepare`` or the masker expects.
             budget: Number of coalitions to evaluate. Defaults to ``min(2**n_players, 2048)``.
                 Ignored for ``approximator="exact"``.
-            random_state: The random state.
+            random_state: The seed of the approximator for this call. Defaults to the one of
+                the explainer.
 
         Returns:
             The interaction values over the players.
@@ -165,8 +167,8 @@ class ProblyExplainer(Explainer):
             n_players,
             self._random_state if random_state is None else random_state,
         )
-        self.set_random_state(random_state)
-        budget = budget or min(2**n_players, 2048)
+        if budget is None:
+            budget = min(2**n_players, 2048)
         interaction_values = self.approximator(budget=budget, game=self.imputer)
         interaction_values.baseline_value = self.baseline_value
         if is_empty_value_the_baseline(interaction_values.index):
@@ -183,7 +185,7 @@ class ProblyExplainer(Explainer):
 
         Args:
             interaction_values: The result of :meth:`explain`.
-            image: The explained image. Defaults to the image of the model.
+            image: The explained image. Defaults to the last explained image.
             **kwargs: Passed to :func:`shapiq.plot.image.image_plot`, e.g. ``top_k``.
 
         Returns:

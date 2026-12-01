@@ -1,4 +1,5 @@
-
+# ruff: noqa: ANN401
+"""The ProblyImputer: a game whose value is the uncertainty of a model on a partly absent input."""
 
 from __future__ import annotations
 
@@ -58,14 +59,14 @@ class ProblyImputer(Imputer):
             empty_value: Value of the coalition without players. ``None`` evaluates the model on the
                 fully masked input, or uses ``0`` if the masker cannot produce one.
             batch_size: Number of coalitions passed to the model at once.
-            random_state: The random state.
+            random_state: Kept for the interface of shapiq's imputers. This imputer draws no random
+                numbers itself; the randomness of the model is set in the model.
             verbose: Whether to show a progress bar.
         """
         self._predict_samples, self.masker = predict_samples, masker
         self.uncertainty, self.task, self.from_logits = uncertainty, task, from_logits
         self.batch_size = batch_size
         self._empty_value = 0.0 if empty_value is None and not masker.empty_ok else empty_value
-        self._n = 1  # placeholder until an input is fitted
         super().__init__(
             predict_samples,
             np.zeros((1, 1)),  # background data of the base class, unused
@@ -78,7 +79,7 @@ class ProblyImputer(Imputer):
             self.fit(x)
 
     def _n_players(self) -> int:
-        return self._n
+        return 1  # placeholder: fit() reads the number of players from the input
 
     @property
     def x(self) -> Any:
@@ -95,6 +96,11 @@ class ProblyImputer(Imputer):
             msg = "The input has no players."
             raise ValueError(msg)
         self._x, self.n_players = x, int(n_players)
+        # Game sized these at init; resize them and drop the cached values of the last input
+        self.empty_coalition = np.zeros(self.n_players, dtype=bool)
+        self.grand_coalition = np.ones(self.n_players, dtype=bool)
+        self._empty_coalition_value_property = self._grand_coalition_value_property = None
+        self.game_values = {}
         self.empty_prediction = float(self.value_function(np.zeros((1, self.n_players), bool))[0])
         self.normalization_value = self.empty_prediction
         return self
