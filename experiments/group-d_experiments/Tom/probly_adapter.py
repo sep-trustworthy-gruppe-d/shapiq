@@ -65,6 +65,7 @@ class ProblyModelWrapper:
         if out.ndim == 2: out=out[:,None,:]
         return self._to_probabilities(out)
 
+
     @staticmethod
     def _to_probabilities(out):
         out=np.asarray(out)
