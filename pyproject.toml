@@ -106,6 +106,13 @@ games = [
     "torch-geometric>=2.8; python_version < '3.15'",  # graph games
     "xgboost",       # the conditional imputer of the local and uncertainty explanation games
 ]
+probly = [
+    # required by shapiq.probly.ProblyViT; the ProblyExplainer itself needs only numpy
+    # probly and torch have no Python 3.15 wheels yet
+    "probly; python_version < '3.15'",
+    "torch; python_version < '3.15'",
+    "transformers",  # the vision transformer of shapiq_games
+]
 benchmark = [
     # shapiq_benchmark builds the games from datasets and models by name
     "shapiq[games]",
