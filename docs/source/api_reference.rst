@@ -43,6 +43,16 @@ below. The games of :mod:`shapiq_games` and the benchmark :mod:`shapiq_benchmark
       +++
       shapiq.graph
 
+   .. grid-item-card:: :octicon:`question` Uncertainty
+      :link: generated/shapiq.probly
+      :link-type: doc
+      :class-card: shapiq-card
+
+      Explain where the total, aleatoric, or epistemic uncertainty of a model comes from.
+
+      +++
+      shapiq.probly
+
    .. grid-item-card:: :octicon:`zap` Approximators
       :link: generated/shapiq.approximator
       :link-type: doc
@@ -131,6 +141,8 @@ Where to Start
      - :class:`~shapiq.explainer.TreeExplainer`
    * - explain a graph neural network exactly
      - :class:`~shapiq.explainer.GraphExplainer`
+   * - explain the uncertainty of a model
+     - :class:`~shapiq.probly.ProblyExplainer` with a ``probly`` representer
    * - explain any model on tabular data
      - :class:`~shapiq.explainer.TabularExplainer`, with an imputer such as
        :class:`~shapiq.imputer.MarginalImputer`
@@ -167,3 +179,4 @@ Modules
    shapiq.utils
    shapiq.tree
    shapiq.graph
+   shapiq.probly

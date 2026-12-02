@@ -41,7 +41,7 @@ class ProblyImputer(Imputer):
         *,
         uncertainty: UncertaintyKind | Callable[[np.ndarray], np.ndarray] = "epistemic",
         task: Task = "classification",
-        from_logits: bool = False,
+        from_logits: bool | None = None,
         empty_value: float | None = None,
         batch_size: int = 64,
         random_state: int | None = None,
@@ -55,7 +55,7 @@ class ProblyImputer(Imputer):
             x: The explained input (can be set later with :meth:`fit`).
             uncertainty: ``"total"``, ``"aleatoric"``, ``"epistemic"`` or a custom function.
             task: ``"classification"`` or ``"regression"``.
-            from_logits: Whether classification outputs are logits.
+            from_logits: Whether classification outputs are logits. ``None`` detects it.
             empty_value: Value of the coalition without players. ``None`` evaluates the model on the
                 fully masked input, or uses ``0`` if the masker cannot produce one.
             batch_size: Number of coalitions passed to the model at once.
@@ -118,7 +118,7 @@ class ProblyImputer(Imputer):
             rows = todo[start : start + self.batch_size]
             batch = self.masker.collate([self.masker.mask(self.x, coalitions[i]) for i in rows])
             out = compute_uncertainty(
-                to_numpy(self._predict_samples(batch)),
+                self._predict_samples(batch),
                 self.uncertainty,
                 self.task,
                 from_logits=self.from_logits,

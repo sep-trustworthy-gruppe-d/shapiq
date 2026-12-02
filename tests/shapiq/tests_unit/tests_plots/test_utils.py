@@ -11,6 +11,12 @@ def test_format_value():
     assert format_value(1.234) == "1.23"
     assert format_value(-1.234) == "\u22121.23"
     assert format_value("1.234") == "1.234"
+    # zeros before the decimal point stay, also with formats without one
+    assert format_value(0, "%.2g") == "0"
+    assert format_value(10, "%.2g") == "10"
+    assert format_value(100.0) == "100"
+    assert format_value(1e-05, "%.2g") == "1e-05"
+    assert format_value(-0.5, "%.2g") == "\u22120.5"
 
 
 def test_format_labels():

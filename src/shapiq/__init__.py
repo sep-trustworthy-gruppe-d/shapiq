@@ -71,6 +71,7 @@ from .plot import (
     bar_plot,
     beeswarm_plot,
     force_plot,
+    heatmap_plot,
     image_plot,
     network_plot,
     scatter_2d_plot,
@@ -150,6 +151,7 @@ __all__ = [
     "scatter_plot",
     "scatter_2d_plot",
     "image_plot",
+    "heatmap_plot",
     # public utils
     "powerset",
     "get_explicit_subsets",

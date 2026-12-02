@@ -100,13 +100,17 @@ print("After sparsify:", noisy.interactions)
 # %%
 # Visualization
 # -------------
-# Force plot and UpSet plot.
+# Force plot, UpSet plot, and heatmap of all pairwise interactions.
 
 sii.plot_force()
 
 # %%
 
 sii.plot_upset()
+
+# %%
+
+sii.plot_heatmap()
 
 # %%
 # Saving and Loading

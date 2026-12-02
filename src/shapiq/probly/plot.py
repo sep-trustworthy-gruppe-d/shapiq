@@ -7,41 +7,57 @@ from typing import Any
 
 import numpy as np
 
-__all__ = ["player_images"]
+__all__ = ["player_images", "resize_regions"]
+
+_FADE = 0.7  # how much the pixels of other players fade to white in the crop of a player
 
 
-def player_images(image: np.ndarray, grid: int) -> tuple[Any, list[Any]]:
-    """Return the image with a numbered grid and the numbered crop of every player.
+def resize_regions(regions: np.ndarray, height: int, width: int) -> np.ndarray:
+    """Scale the player of every pixel to an image of another size (nearest pixel)."""
+    rows = np.arange(height) * regions.shape[0] // height
+    cols = np.arange(width) * regions.shape[1] // width
+    return regions[rows[:, None], cols[None, :]]
 
-    The players are numbered row by row from 0, as in the plots of shapiq.
+
+def player_images(image: np.ndarray, regions: np.ndarray) -> tuple[Any, list[Any]]:
+    """Return the image with the numbered outlines of the players and the crop of every player.
+
+    Args:
+        image: The image, ``(height, width[, 3])``.
+        regions: The player of every pixel, ``(height, width)``, numbered from 0 as in the plots
+            of shapiq.
+
+    Returns:
+        The overview image and one crop per player (its bounding box, other players faded).
     """
     from PIL import Image, ImageDraw, ImageFont
 
     def label(picture: Any, text: str, xy: tuple[float, float]) -> None:
-        font = ImageFont.load_default(size=max(14, picture.height // 8))
+        font = ImageFont.load_default(size=max(14, min(picture.size) // 8))
         ImageDraw.Draw(picture).text(
             xy, text, fill="white", font=font, stroke_width=2, stroke_fill="black", anchor="mm"
         )
 
-    overview = Image.fromarray(np.asarray(image)).convert("RGB")
-    width, height = overview.size
+    pixels = np.asarray(Image.fromarray(np.asarray(image)).convert("RGB"))
+    n_players = int(regions.max()) + 1
     crops = []
-    for player in range(grid * grid):
-        row, col = divmod(player, grid)
-        box = (
-            col * width // grid,
-            row * height // grid,
-            (col + 1) * width // grid,
-            (row + 1) * height // grid,
-        )
-        crop = overview.crop(box)
+    for player in range(n_players):
+        ys, xs = np.nonzero(regions == player)
+        box = (slice(ys.min(), ys.max() + 1), slice(xs.min(), xs.max() + 1))
+        inside = (regions[box] == player)[..., None]
+        faded = pixels[box] * (1 - _FADE) + 255 * _FADE
+        crop = Image.fromarray(np.where(inside, pixels[box], faded).astype(np.uint8))
         label(crop, str(player), (crop.width / 2, crop.height / 2))
         crops.append(crop)
-    draw = ImageDraw.Draw(overview)
-    for k in range(1, grid):
-        draw.line([(k * width / grid, 0), (k * width / grid, height)], fill="white", width=2)
-        draw.line([(0, k * height / grid), (width, k * height / grid)], fill="white", width=2)
-    for player in range(grid * grid):
-        row, col = divmod(player, grid)
-        label(overview, str(player), ((col + 0.5) * width / grid, (row + 0.5) * height / grid))
+
+    outline = np.zeros(regions.shape, dtype=bool)  # pixels next to another player
+    outline[:, 1:] |= regions[:, 1:] != regions[:, :-1]
+    outline[1:, :] |= regions[1:, :] != regions[:-1, :]
+    overview = Image.fromarray(np.where(outline[..., None], 255, pixels).astype(np.uint8))
+    ys, xs = np.indices(regions.shape)
+    counts = np.bincount(regions.ravel(), minlength=n_players)
+    centers_x = np.bincount(regions.ravel(), xs.ravel(), n_players) / counts
+    centers_y = np.bincount(regions.ravel(), ys.ravel(), n_players) / counts
+    for player in range(n_players):
+        label(overview, str(player), (centers_x[player], centers_y[player]))
     return overview, crops

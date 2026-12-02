@@ -12,8 +12,11 @@ Visualization
       Every explanation in ``shapiq`` is an :class:`~shapiq.interaction_values.InteractionValues`
       object, and its plots show it from different angles. Local plots explain one prediction:
       the force and waterfall plots split it into contributions, the network and SI graph plots
-      draw the interactions between features, the stacked bar plot splits the contribution of
-      every feature by interaction order, and the UpSet plot ranks the strongest interactions.
+      draw the interactions between features, the heatmap shows all pairwise interactions as a
+      matrix that stays readable for many features, the stacked bar plot splits the
+      contribution of every feature by interaction order, and the UpSet plot ranks the strongest
+      interactions. The image plot draws the effects of image regions, and their interactions as
+      lines, on the image.
       Global plots summarize the explanations of many instances: the bar, beeswarm, and scatter
       plots.
 
@@ -25,6 +28,7 @@ Visualization
 **Key API:** :class:`~shapiq.interaction_values.InteractionValues` ·
 :func:`~shapiq.plot.force_plot` · :func:`~shapiq.plot.waterfall_plot` ·
 :func:`~shapiq.plot.network_plot` · :func:`~shapiq.plot.si_graph_plot` ·
-:func:`~shapiq.plot.stacked_bar_plot` · :func:`~shapiq.plot.upset_plot` ·
+:func:`~shapiq.plot.heatmap_plot` · :func:`~shapiq.plot.stacked_bar_plot` ·
+:func:`~shapiq.plot.upset_plot` · :func:`~shapiq.plot.image_plot` ·
 :func:`~shapiq.plot.bar_plot` · :func:`~shapiq.plot.beeswarm_plot` ·
 :func:`~shapiq.plot.scatter_plot` · :func:`~shapiq.plot.sentence_plot`

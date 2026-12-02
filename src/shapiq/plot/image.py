@@ -11,6 +11,7 @@ from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.patches import Patch
 
 from ._config import BLUE, NEUTRAL, RED
+from .utils import player_names
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -25,6 +26,7 @@ __all__ = ["image_plot"]
 
 _MAX_LABELED_PLAYERS = 16  # the regions are only labeled while the labels stay readable
 _GRAYSCALE_NDIM = 2
+_PAIR = 2
 
 
 def _grid_regions(height: int, width: int, rows: int, cols: int) -> np.ndarray:
@@ -63,6 +65,17 @@ def _get_regions(
     return regions
 
 
+def _region_centers(
+    regions: np.ndarray, n_players: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return the mean ``x`` and ``y`` pixel position and the pixel count of every region."""
+    ys, xs = np.indices(regions.shape)
+    counts = np.bincount(regions.ravel(), minlength=n_players)
+    centers_x = np.bincount(regions.ravel(), xs.ravel(), n_players) / np.maximum(counts, 1)
+    centers_y = np.bincount(regions.ravel(), ys.ravel(), n_players) / np.maximum(counts, 1)
+    return centers_x, centers_y, counts
+
+
 def _draw_regions(
     fig: Figure,
     ax: Axes,
@@ -72,29 +85,60 @@ def _draw_regions(
     values: np.ndarray,
     names: Sequence[str],
     limit: float,
+    heading: str = "Effect of each region",
+    focus: int | None = None,
 ) -> None:
-    """Draw the value of every region over the image."""
+    """Draw the value of every region over the image; outline the ``focus`` region."""
     cmap = LinearSegmentedColormap.from_list("image_plot", [BLUE.hex, NEUTRAL.hex, RED.hex])
     ax.imshow(image, cmap="gray" if image.ndim == _GRAYSCALE_NDIM else None)
     heat = ax.imshow(values[regions], cmap=cmap, vmin=-limit, vmax=limit, alpha=0.55)
+    if focus is not None and (regions == focus).any():
+        ax.contour(regions == focus, levels=[0.5], colors="black", linewidths=2.5)
     if len(values) <= _MAX_LABELED_PLAYERS:  # label every region at its center
-        ys, xs = np.indices(regions.shape)
-        counts = np.bincount(regions.ravel(), minlength=len(values))
-        centers_y = np.bincount(regions.ravel(), ys.ravel(), len(values)) / np.maximum(counts, 1)
-        centers_x = np.bincount(regions.ravel(), xs.ravel(), len(values)) / np.maximum(counts, 1)
+        centers_x, centers_y, counts = _region_centers(regions, len(values))
         for player in map(int, np.flatnonzero(counts)):
+            text = "focus" if player == focus else f"{values[player]:+.3g}"
             ax.text(
                 centers_x[player],
                 centers_y[player],
-                f"{names[player]}\n{values[player]:+.3g}",
+                f"{names[player]}\n{text}",
                 ha="center",
                 va="center",
                 fontsize=9,
                 bbox={"fc": "white", "ec": "none", "alpha": 0.7, "pad": 1.5},
             )
     ax.set_axis_off()
-    ax.set_title("Effect of each region", loc="left")
+    ax.set_title(heading, loc="left")
     fig.colorbar(heat, ax=ax, fraction=0.046, pad=0.02)
+
+
+def _draw_lines(
+    ax: Axes,
+    regions: np.ndarray,
+    pairs: dict[tuple[int, ...], float],
+    limit: float,
+    n_players: int,
+) -> None:
+    """Draw pairwise interactions as lines between the centers of their regions."""
+    centers_x, centers_y, counts = _region_centers(regions, n_players)
+    x_limits, y_limits = ax.get_xlim(), ax.get_ylim()
+    for (i, j), value in pairs.items():
+        if counts[i] == 0 or counts[j] == 0:  # a player without pixels has no place on the image
+            continue
+        ax.plot(
+            [centers_x[i], centers_x[j]],
+            [centers_y[i], centers_y[j]],
+            color=RED.hex if value >= 0 else BLUE.hex,
+            linewidth=1.5 + 6 * abs(value) / limit,
+            alpha=0.85,
+            solid_capstyle="round",
+            zorder=3,
+        )
+        ax.scatter(
+            [centers_x[i], centers_x[j]], [centers_y[i], centers_y[j]], s=18, c="black", zorder=4
+        )
+    ax.set_xlim(x_limits)
+    ax.set_ylim(y_limits)
 
 
 def _draw_effects(
@@ -147,6 +191,8 @@ def image_plot(
     top_k: int = 8,
     title: str | None = None,
     value_label: str | None = None,
+    interactions: int = 0,
+    focus: int | None = None,
     show: bool = False,
 ) -> tuple[Figure, tuple[Axes, Axes]] | None:
     """Plot the effects of the regions of an image on the image.
@@ -155,6 +201,11 @@ def image_plot(
     superpixels. The left plot colors every region by its first-order value over the image
     (red for positive and blue for negative values), the right plot shows the ``top_k`` strongest
     effects of single regions and, if they were computed, of groups of regions.
+
+    Interactions of pairs of regions can be drawn on the image as well: ``interactions`` draws the
+    strongest ones as lines between the centers of the regions, and ``focus`` colors every region
+    by its interaction with one region instead of its own effect, so that the image shows which
+    regions act together with it.
 
     Args:
         interaction_values: The explanation of the regions as an InteractionValues object.
@@ -172,6 +223,14 @@ def image_plot(
             appended. Defaults to ``None``.
         value_label: What the values explain, e.g. ``"uncertainty"`` or ``"the prediction"``. It
             appears in the axis label and the legend. Defaults to ``None``.
+        interactions: The number of the strongest pairwise interactions to draw as lines between
+            the centers of their regions (red for positive, blue for negative values, thicker for
+            stronger ones). With ``focus``, only the interactions of the focused region. Needs
+            interactions of order 2. Defaults to ``0`` (no lines).
+        focus: A region whose interactions are shown: the regions are colored by their pairwise
+            interaction with it, it is outlined, and the bar chart shows the effects of the groups
+            that contain it. Needs interactions of order 2. Defaults to ``None`` (the first-order
+            values).
         show: Whether to show the plot. Defaults to ``False``.
 
     Returns:
@@ -179,34 +238,70 @@ def image_plot(
         otherwise ``None``.
 
     Raises:
-        ValueError: If the regions do not match the image or the players.
+        ValueError: If the regions do not match the image or the players, ``interactions`` is
+            negative, ``focus`` is no player, or ``focus`` is given without pairwise interactions.
 
     Example:
         >>> iv = explainer.explain(image)  # an explanation with 9 players
         >>> fig, axes = image_plot(iv, image, grid=3, title="Predicted class: crocodile")
+        >>> fig, axes = image_plot(iv, image, grid=3, interactions=5)  # the 5 strongest pairs
+        >>> fig, axes = image_plot(iv, image, grid=3, focus=4)  # what acts together with region 4
     """
     n_players = interaction_values.n_players
     image = np.asarray(image)
     regions = _get_regions(image, n_players, grid, regions)
-    names = [str(i) for i in range(n_players)]
-    if isinstance(feature_names, dict):
-        for player, name in feature_names.items():
-            names[player] = str(name)
-    elif feature_names is not None:
-        names = [str(name) for name in feature_names]
+    names = player_names(feature_names, n_players)
 
-    single = np.array([interaction_values[(i,)] for i in range(n_players)])
+    if interactions < 0:
+        msg = f"interactions must be at least 0, got {interactions}."
+        raise ValueError(msg)
+    pairs = {k: float(v) for k, v in interaction_values.interactions.items() if len(k) == _PAIR}
+    if focus is not None:
+        if not 0 <= focus < n_players:
+            msg = f"focus must be a player from 0 to {n_players - 1}, got {focus}."
+            raise ValueError(msg)
+        if not pairs:
+            msg = "focus needs pairwise interactions, e.g. index='k-SII' with max_order=2."
+            raise ValueError(msg)
+        pairs = {k: v for k, v in pairs.items() if focus in k}
+
     ranked = sorted(
-        (k for k in interaction_values.interaction_lookup if k),
+        (k for k in interaction_values.interaction_lookup if k and (focus is None or focus in k)),
         key=lambda k: -abs(interaction_values[k]),
     )
     effects = {key: float(interaction_values[key]) for key in ranked[:top_k]}
-    limit = max(float(np.abs(single).max()), *map(abs, effects.values()), 1e-12)
+    lines = dict(sorted(pairs.items(), key=lambda kv: -abs(kv[1]))[:interactions])
+    if focus is None:
+        region_values = np.array([interaction_values[(i,)] for i in range(n_players)])
+        heading = "Effect of each region"
+    else:  # the interaction of every region with the focused one
+        region_values = np.array(
+            [interaction_values[(focus, i)] if i != focus else 0.0 for i in range(n_players)]
+        )
+        heading = f"Interaction with region {names[focus]}"
+    limit = max(
+        float(np.abs(region_values).max()),
+        *map(abs, effects.values()),
+        *map(abs, lines.values()),
+        1e-12,
+    )
 
     fig, (left, right) = plt.subplots(
         1, 2, figsize=(12, 5), gridspec_kw={"width_ratios": [1, 1.15]}
     )
-    _draw_regions(fig, left, image, regions=regions, values=single, names=names, limit=limit)
+    _draw_regions(
+        fig,
+        left,
+        image,
+        regions=regions,
+        values=region_values,
+        names=names,
+        limit=limit,
+        heading=heading,
+        focus=focus,
+    )
+    if lines:
+        _draw_lines(left, regions, lines, limit, n_players)
     _draw_effects(right, effects, names, limit, value_label)
     headline = f"{title}   |   " if title else ""
     fig.suptitle(

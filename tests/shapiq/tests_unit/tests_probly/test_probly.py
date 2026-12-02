@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from shapiq.probly import FeatureMasker, PatchMasker, ProblyExplainer, uncertainty
+from shapiq.probly import FeatureMasker, ImageMasker, ProblyExplainer, uncertainty
 
 N_FEATURES = 4
 WEIGHTS = np.random.default_rng(0).normal(size=(8, N_FEATURES, 3))  # 8 fixed "ensemble members"
@@ -48,7 +48,10 @@ def test_refit_with_other_number_of_players() -> None:
     """fit() resizes the game for a new input and drops the cached values of the last one."""
     image = np.random.default_rng(2).normal(size=(3, 4, 4))
     explainer = ProblyExplainer(
-        None, masker=PatchMasker(2), predict_samples=predict_samples, approximator="exact"
+        None,
+        masker=ImageMasker(patch_size=2),
+        predict_samples=predict_samples,
+        approximator="exact",
     )
     assert explainer.explain(image).n_players == 4
     imputer = explainer.imputer
@@ -90,7 +93,7 @@ def test_maskers() -> None:
     masked = FeatureMasker(baseline=-1.0).mask(x, np.array([True, False, True, False]))
     assert masked.tolist() == [0.0, -1.0, 2.0, -1.0]
 
-    masker = PatchMasker(2)
+    masker = ImageMasker(patch_size=2)
     image = np.ones((3, 5, 5))
     assert masker.n_players(image) == 9  # 3 x 3 patches, the last row and column are 1 pixel wide
     coalition = np.ones(9, dtype=bool)
@@ -98,6 +101,78 @@ def test_maskers() -> None:
     masked = masker.mask(image, coalition)
     assert masked.shape == image.shape
     assert masked.sum() == image.sum() - 3  # one pixel in each of the 3 channels
+
+
+@pytest.mark.parametrize("shape", [(3, 224, 224), (224, 224, 3), (224, 224), (1, 384, 384)])
+def test_grid_is_the_same_for_every_image(shape) -> None:
+    """A grid has the same players for every size and layout of the image."""
+    assert ImageMasker(grid=3).n_players(np.ones(shape)) == 9
+    assert ImageMasker(grid=(2, 4)).n_players(np.ones(shape)) == 8
+
+
+def test_grid_patches_and_regions_split_the_image() -> None:
+    image = np.ones((3, 4, 6))
+    grid = ImageMasker(grid=(2, 3)).player_regions(image)
+    np.testing.assert_array_equal(grid, [[0, 0, 1, 1, 2, 2]] * 2 + [[3, 3, 4, 4, 5, 5]] * 2)
+    patches = ImageMasker(patch_size=(2, 4)).player_regions(image)
+    np.testing.assert_array_equal(patches, [[0] * 4 + [1] * 2] * 2 + [[2] * 4 + [3] * 2] * 2)
+
+    regions = np.array([[0, 0, 1], [2, 2, 1]])
+    masker = ImageMasker(regions=regions)
+    assert masker.n_players(np.ones((2, 3))) == 3
+    masked = masker.mask(np.ones((2, 3)), np.array([True, False, True]))
+    np.testing.assert_array_equal(masked, [[1, 1, 0], [1, 1, 0]])
+    with pytest.raises(ValueError, match="shape"):
+        masker.mask(np.ones((4, 4)), np.ones(3, bool))
+
+
+def test_channels_and_baselines() -> None:
+    """The order of the channels is detected; the baseline may be a value per channel."""
+    first = ImageMasker(grid=(1, 2), baseline=[-1.0, -2.0, -3.0])
+    masked = first.mask(np.zeros((3, 2, 4)), np.array([True, False]))
+    np.testing.assert_array_equal(masked[:, 0, 2], [-1, -2, -3])
+    masked = first.mask(np.zeros((2, 4, 3)), np.array([True, False]))  # channels last
+    np.testing.assert_array_equal(masked[0, 2], [-1, -2, -3])
+    assert masked[0, 0].sum() == 0
+    # an ambiguous 3 x 3 x 3 image is (C, H, W) unless told otherwise
+    assert ImageMasker(grid=(1, 3)).player_regions(np.ones((3, 3, 3))).shape == (3, 3)
+    last = ImageMasker(grid=(1, 3), channels_first=False)
+    np.testing.assert_array_equal(last.mask(np.ones((3, 3, 3)), np.zeros(3, bool)), 0)
+
+
+@pytest.mark.parametrize(
+    ("options", "match"),
+    [
+        ({}, "exactly one"),
+        ({"grid": 2, "patch_size": 3}, "exactly one"),
+        ({"grid": 0}, "positive"),
+        ({"patch_size": (2, 0)}, "positive"),
+        ({"regions": np.array([[0, 2]])}, "every player"),
+        ({"regions": np.array([[0.0, 1.0]])}, "int"),
+    ],
+)
+def test_invalid_image_maskers(options, match) -> None:
+    with pytest.raises(ValueError, match=match):
+        ImageMasker(**options)
+    with pytest.raises(ValueError, match="at least"):
+        ImageMasker(grid=5).n_players(np.ones((4, 4)))
+
+
+def test_explainer_image_options() -> None:
+    """grid, patch_size and regions choose an ImageMasker, with the mean of the data as baseline."""
+    data = np.random.default_rng(0).normal(size=(5, 3, 4, 4))
+    explainer = ProblyExplainer(None, data, grid=2, predict_samples=predict_samples)
+    masker = explainer.imputer.masker
+    assert isinstance(masker, ImageMasker)
+    assert masker.grid == (2, 2)
+    np.testing.assert_allclose(masker.baseline, data.mean(axis=0))
+    regions = np.repeat([[0, 1], [2, 2]], 2, axis=0).repeat(2, axis=1)
+    explainer = ProblyExplainer(None, regions=regions, predict_samples=predict_samples)
+    assert explainer.explain(data[0]).n_players == 3
+    with pytest.raises(ValueError, match="exactly one"):
+        ProblyExplainer(None, grid=2, patch_size=2, predict_samples=predict_samples)
+    with pytest.raises(ValueError, match="grid"):
+        ProblyExplainer(None, data, predict_samples=predict_samples)  # images without regions
 
 
 def test_invalid_input() -> None:

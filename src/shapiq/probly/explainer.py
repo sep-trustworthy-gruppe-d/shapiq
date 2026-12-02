@@ -12,7 +12,9 @@ from shapiq.explainer.configuration import ValidApproximatorTypes, setup_approxi
 from shapiq.game_theory.indices import is_empty_value_the_baseline
 
 from .imputer import ProblyImputer, to_numpy
-from .maskers import FeatureMasker, Masker, PatchMasker
+from .maskers import FeatureMasker, ImageMasker, Masker
+from .plot import player_images, resize_regions
+from .representer import is_probly_representer, representer_predict_samples
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -24,6 +26,7 @@ if TYPE_CHECKING:
     from .measures import Task, UncertaintyKind
 
 _TABULAR_NDIM = 2  # (n_samples, n_features)
+_IMAGE_NDIM = 3  # (C, H, W) or (H, W, C)
 
 __all__ = ["ProblyExplainer"]
 
@@ -36,14 +39,18 @@ class ProblyExplainer(Explainer):
     Shapley values or interactions of this game show which players raise or lower the uncertainty.
 
     Examples:
-        >>> model = ProblyViT(n_players=9, method="dropout", p=0.1, n_samples=8)
-        >>> explainer = ProblyExplainer(model, uncertainty="total", index="k-SII", max_order=2)
-        >>> interaction_values = explainer.explain(image, budget=512)
-        >>> model.plot(interaction_values, image)
+        Any model made uncertainty-aware with probly (as a representer) works directly:
 
-        Other models need background ``data`` (and ``patch_size`` for images) or a ``masker``:
+        >>> from probly.representer import uncertainty_representer
+        >>> rep = uncertainty_representer(vit, method="dropout", p=0.1, num_samples=8)
+        >>> explainer = ProblyExplainer(rep, grid=3, index="k-SII", max_order=2)  # 3 x 3 regions
+        >>> interaction_values = explainer.explain(pixel_values)  # (C, H, W)
+        >>> explainer.plot(interaction_values, photo)
 
-        >>> explainer = ProblyExplainer(my_model, data=X_background, index="k-SII", max_order=2)
+        The regions of an image are a ``grid``, patches of a ``patch_size`` or any ``regions``
+        (e.g. superpixels). Tabular models need background ``data``, other data a ``masker``:
+
+        >>> explainer = ProblyExplainer(rep, data=X_background, index="k-SII", max_order=2)
     """
 
     def __init__(
@@ -52,10 +59,12 @@ class ProblyExplainer(Explainer):
         data: np.ndarray | None = None,
         *,
         masker: Masker | None = None,
-        patch_size: int | None = None,
+        grid: int | tuple[int, int] | None = None,
+        patch_size: int | tuple[int, int] | None = None,
+        regions: np.ndarray | None = None,
         uncertainty: UncertaintyKind | Callable[[np.ndarray], np.ndarray] = "epistemic",
         task: Task = "classification",
-        from_logits: bool = False,
+        from_logits: bool | None = None,
         predict_samples: Callable[[Any], Any] | None = None,
         n_samples: int = 8,
         approximator: Literal["auto", "exact"] | ValidApproximatorTypes | Approximator = "auto",
@@ -68,19 +77,28 @@ class ProblyExplainer(Explainer):
         """Initialize the explainer.
 
         Args:
-            model: The model. It needs several predictions per input, in one of three ways: a
-                ``predict_samples(batch)`` method returning ``(n_samples, n_inputs, n_outputs)``
-                (or pass the function as ``predict_samples``), or a stochastic callable such as MC
-                dropout, which is called ``n_samples`` times. A model may also provide a
-                ``masker`` and a ``prepare(x)`` method (raw input -> masker input).
+            model: The model. It needs several predictions per input, in one of these ways: a
+                ``probly`` representer (e.g. from ``probly.representer.uncertainty_representer``),
+                which is recognized automatically, a ``predict_samples(batch)`` method returning
+                ``(n_samples, n_inputs, n_outputs)`` (or pass the function as ``predict_samples``),
+                or a stochastic callable such as MC dropout, which is called ``n_samples`` times. A
+                model may also provide a ``masker`` and a ``prepare(x)`` method (raw input ->
+                masker input).
             data: Background data for the baseline of absent players: a table
-                ``(n_samples, n_features)``, or images with ``patch_size``. Not needed with a masker.
-            masker: Defines the players and what an absent player means. Chosen from ``data`` if
-                not given.
-            patch_size: Image mode: the side length of the patches that are the players.
+                ``(n_samples, n_features)``, or images. Not needed with a masker or for images,
+                whose absent regions are ``0`` (the mean color of normalized inputs) without data.
+            masker: Defines the players and what an absent player means. Chosen from ``data`` and
+                the image options if not given.
+            grid: Image mode: the players are the cells of a grid over the image, the same for
+                every image size, e.g. ``3`` (3 x 3 = 9 players) or ``(rows, columns)``. Images are
+                ``(C, H, W)`` as in torch, ``(H, W, C)`` or ``(H, W)``; see :class:`ImageMasker`.
+            patch_size: Image mode, instead of ``grid``: patches with this side length in pixels
+                (or ``(height, width)``), e.g. aligned with the tokens of a vision transformer.
+            regions: Image mode, instead of ``grid``: the player of every pixel, an int array
+                ``(height, width)``, e.g. superpixels.
             uncertainty: ``"total"``, ``"aleatoric"``, ``"epistemic"`` or a custom function.
             task: ``"classification"`` or ``"regression"``.
-            from_logits: Whether classification outputs are logits.
+            from_logits: Whether classification outputs are logits. ``None`` detects it.
             predict_samples: A function mapping a batch to ``(n_samples, n_inputs, n_outputs)``.
             n_samples: Forward passes per prediction for a stochastic callable.
             approximator: ``"auto"``, ``"exact"``, an approximator name or object, as in
@@ -94,12 +112,14 @@ class ProblyExplainer(Explainer):
 
         Raises:
             TypeError: If the model gives no way to get several predictions.
-            ValueError: If no masker is given and none can be chosen from the data.
+            ValueError: If no masker is given and none can be chosen from the data, or more than
+                one of ``grid``, ``patch_size`` and ``regions`` is given.
         """
-        self._model = model
         sampler = self._sampler(model, predict_samples, n_samples)
         super().__init__(sampler, None, None, index=index, max_order=max_order)
-        masker = masker or getattr(model, "masker", None) or self._default_masker(data, patch_size)
+        image = {"grid": grid, "patch_size": patch_size, "regions": regions}
+        image = {key: value for key, value in image.items() if value is not None}
+        masker = masker or getattr(model, "masker", None) or self._default_masker(data, image)
         self._prepare = getattr(model, "prepare", None)
         self._imputer = ProblyImputer(
             sampler,
@@ -119,6 +139,8 @@ class ProblyExplainer(Explainer):
         """Return a function mapping a batch to ``(n_samples, n_inputs, n_outputs)``."""
         if predict_samples is not None:
             return predict_samples
+        if is_probly_representer(model):
+            return representer_predict_samples(model)
         if hasattr(model, "predict_samples"):
             return model.predict_samples
         if callable(model):
@@ -127,17 +149,16 @@ class ProblyExplainer(Explainer):
         raise TypeError(msg)
 
     @staticmethod
-    def _default_masker(data: np.ndarray | None, patch_size: int | None) -> Masker:
-        """Choose a masker from the background data: patches for images, features for tables."""
-        if data is None:
-            msg = "Pass a masker, or data (with patch_size for images) to choose one."
+    def _default_masker(data: np.ndarray | None, image: dict[str, Any]) -> Masker:
+        """Choose a masker: regions of images with an image option, else features of a table."""
+        baseline = None if data is None else np.asarray(data).mean(axis=0)
+        if image:
+            return ImageMasker(**image, baseline=0.0 if baseline is None else baseline)
+        if baseline is None:
+            msg = "Pass a masker, grid (or patch_size, regions) for images, or data for tables."
             raise ValueError(msg)
-        data = np.asarray(data)
-        baseline = data.mean(axis=0)
-        if patch_size is not None:
-            return PatchMasker(patch_size, baseline=baseline)
-        if data.ndim != _TABULAR_NDIM:
-            msg = "Data that is not a table (n_samples, n_features) needs a patch_size or a masker."
+        if baseline.ndim != 1:
+            msg = "Data that is not a table (n_samples, n_features) needs a grid or a masker."
             raise ValueError(msg)
         return FeatureMasker(baseline=baseline)
 
@@ -180,21 +201,63 @@ class ProblyExplainer(Explainer):
         """The uncertainty without any player (for the last explained input)."""
         return self.imputer.empty_prediction
 
+    def _image_and_regions(self, image: Any) -> tuple[np.ndarray, np.ndarray]:
+        """Return the image to draw and the player of each of its pixels."""
+        masker = cast("ProblyImputer", self.imputer).masker
+        if not isinstance(masker, ImageMasker):
+            msg = "plot and plot_network need images, i.e. an ImageMasker (grid, patch_size, ...)."
+            raise TypeError(msg)
+        x = np.asarray(self.imputer.x, dtype=float)
+        regions = masker.player_regions(x)
+        if image is None:  # the explained input, rescaled for display
+            if x.ndim == _IMAGE_NDIM and masker._is_channels_first(x):  # noqa: SLF001
+                x = np.moveaxis(x, 0, -1)
+            if x.ndim == _IMAGE_NDIM and x.shape[-1] == 1:
+                x = x[..., 0]
+            image = ((x - x.min()) / (np.ptp(x) or 1.0) * 255).astype(np.uint8)
+        image = np.asarray(image)
+        return image, resize_regions(regions, *image.shape[:2])
+
     def plot(self, interaction_values: InteractionValues, image: Any = None, **kwargs: Any) -> Any:
-        """Plot the effects on the uncertainty (for a :class:`ProblyViT`): regions and pairs.
+        """Plot the effects of the regions on the uncertainty over the image.
 
         Args:
             interaction_values: The result of :meth:`explain`.
-            image: The explained image. Defaults to the last explained image.
-            **kwargs: Passed to :func:`shapiq.plot.image.image_plot`, e.g. ``top_k``.
+            image: The image to draw, ``(height, width[, 3])`` of any size, e.g. the original
+                photo; the regions are scaled to it. Defaults to the last explained input,
+                rescaled for display.
+            **kwargs: Passed to :func:`shapiq.plot.image.image_plot`, e.g. ``top_k`` or ``title``.
 
         Returns:
             The figure and the two axes of the plot.
 
         Raises:
-            TypeError: If the model has no plot.
+            TypeError: If the players are no regions of an image.
         """
-        if not hasattr(self._model, "plot"):
-            msg = "plot is available for a ProblyViT."
-            raise TypeError(msg)
-        return self._model.plot(interaction_values, image, **kwargs)
+        from shapiq.plot.image import image_plot
+
+        image, regions = self._image_and_regions(image)
+        kwargs.setdefault("value_label", "uncertainty")
+        return image_plot(interaction_values, image, regions=regions, **kwargs)
+
+    def plot_network(
+        self, interaction_values: InteractionValues, image: Any = None, **kwargs: Any
+    ) -> Any:
+        """Draw the network plot of shapiq with the numbered regions of the image.
+
+        The image shows where the players are and each node shows its region. It needs
+        interactions (``max_order=2``).
+
+        Args:
+            interaction_values: The result of :meth:`explain`.
+            image: The image to draw, of any size. Defaults to the last explained input.
+            **kwargs: Passed to :meth:`shapiq.InteractionValues.plot_network`.
+
+        Returns:
+            The figure and the axis of the plot (or ``None`` if ``show=True``).
+        """
+        overview, crops = player_images(*self._image_and_regions(image))
+        kwargs.setdefault("show", False)
+        return interaction_values.plot_network(
+            center_image=overview, feature_image_patches=crops, **kwargs
+        )

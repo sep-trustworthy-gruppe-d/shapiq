@@ -5,10 +5,10 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Sequence
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Mapping
 from copy import deepcopy
 from typing import TYPE_CHECKING
 
@@ -45,10 +45,12 @@ def format_value(
     """
     if not issubclass(type(s), str):
         s = format_str % s
-    s = re.sub(r"\.?0+$", "", str(s))
-    if s[0] == "-":
+    s = str(s)
+    if "." in s and "e" not in s.lower():  # only zeros after the decimal point, e.g. not in "10"
+        s = re.sub(r"\.?0+$", "", s)
+    if s.startswith("-"):
         s = "\u2212" + s[1:]
-    return str(s)
+    return s
 
 
 def format_labels(
@@ -79,6 +81,36 @@ def format_labels(
     if len(feature_tuple) == 1:
         return str(feature_mapping[feature_tuple[0]])
     return " x ".join([str(feature_mapping[f]) for f in feature_tuple])
+
+
+def player_names(
+    feature_names: Sequence[object] | Mapping[int, object] | None, n_players: int
+) -> list[str]:
+    """Return a name for every player: the given ones, else the player index.
+
+    Args:
+        feature_names: A name per player (list or array), names of some players (dict mapping the
+            player to its name), or ``None``.
+        n_players: The number of players.
+
+    Returns:
+        The ``n_players`` names as strings.
+
+    Raises:
+        ValueError: If a list has fewer names than players.
+    """
+    names = [str(i) for i in range(n_players)]
+    if feature_names is None:
+        return names
+    if hasattr(feature_names, "items"):  # a mapping of some players to their names
+        for player, name in cast("Mapping[int, object]", feature_names).items():
+            names[int(player)] = str(name)
+        return names
+    given = [str(name) for name in cast("Sequence[object]", feature_names)]
+    if len(given) < n_players:
+        msg = f"There are {n_players} players, but only {len(given)} feature names."
+        raise ValueError(msg)
+    return given
 
 
 def abbreviate_feature_names(feature_names: Iterable[str]) -> list[str]:

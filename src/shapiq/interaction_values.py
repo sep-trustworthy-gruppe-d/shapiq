@@ -965,6 +965,25 @@ class InteractionValues:
 
         return stacked_bar_plot(self, show=show, **kwargs)
 
+    def plot_heatmap(self, *, show: bool = True, **kwargs: Any) -> tuple[Figure, Axes] | None:
+        """Visualize the pairwise interactions of all players as a heatmap.
+
+        For arguments, see :func:`shapiq.plot.heatmap.heatmap_plot`.
+
+        Args:
+            show: Whether to show the plot. Defaults to ``True``.
+            **kwargs: Additional keyword arguments to pass to the plotting function, e.g.
+                ``feature_names`` or ``sort="cluster"``.
+
+        Returns:
+            If show is ``False``, the function returns a tuple with the figure and the axis of the
+                plot.
+
+        """
+        from .plot import heatmap_plot
+
+        return heatmap_plot(self, show=show, **kwargs)
+
     def plot_image(
         self, image: np.ndarray, *, show: bool = True, **kwargs: Any
     ) -> tuple[Figure, tuple[Axes, Axes]] | None:
