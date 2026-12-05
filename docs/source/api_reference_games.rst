@@ -115,6 +115,8 @@ Explanation Games
    TabularLocalExplanation
    TabularGlobalExplanation
    TabularUncertaintyExplanation
+   probly_uncertainty.ProblyUncertaintyGame
+   probly_uncertainty.MemberPredictor
 
 .. _games-valuation:
 
