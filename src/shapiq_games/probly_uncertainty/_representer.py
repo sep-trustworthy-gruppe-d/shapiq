@@ -51,7 +51,7 @@ class RepresenterPredictor:
     A Hugging Face ``ViTForImageClassification`` does not meet this as it is: it returns an
     output object instead of a tensor, and it has no mask token, so ``bool_masked_pos`` fails.
     Wrap it in a module that returns ``.logits`` and give its embeddings a mask token before
-    building the representer.
+    building the representer, or use :class:`ProblyViT`, which does this.
 
     The representer must return categorical distributions, e.g. a dropout predictor built with
     ``predictor_type="logit_classifier"``. Each call starts the random number generator of torch

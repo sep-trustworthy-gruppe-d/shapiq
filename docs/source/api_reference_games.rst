@@ -118,6 +118,7 @@ Explanation Games
    probly_uncertainty.ProblyUncertaintyGame
    probly_uncertainty.MemberPredictor
    probly_uncertainty.RepresenterPredictor
+   probly_uncertainty.ProblyViT
 
 .. _games-valuation:
 
