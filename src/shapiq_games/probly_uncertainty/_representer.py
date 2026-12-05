@@ -44,10 +44,14 @@ class RepresenterPredictor:
     """Hide the patches of absent players and ask a probly representer for the members.
 
     The predictor works with any probly representer whose model accepts a boolean patch mask as a
-    keyword argument, such as a Hugging Face vision transformer with ``bool_masked_pos``. It does
-    not know which members the representer draws (Monte Carlo dropout, an ensemble, ...): for
-    every batch of coalitions it marks the patches of absent players as masked and calls
-    ``representer.represent``.
+    keyword argument and returns the logits as a tensor. It does not know which members the
+    representer draws (Monte Carlo dropout, an ensemble, ...): for every batch of coalitions it
+    marks the patches of absent players as masked and calls ``representer.represent``.
+
+    A Hugging Face ``ViTForImageClassification`` does not meet this as it is: it returns an
+    output object instead of a tensor, and it has no mask token, so ``bool_masked_pos`` fails.
+    Wrap it in a module that returns ``.logits`` and give its embeddings a mask token before
+    building the representer.
 
     The representer must return categorical distributions, e.g. a dropout predictor built with
     ``predictor_type="logit_classifier"``. Each call starts the random number generator of torch
