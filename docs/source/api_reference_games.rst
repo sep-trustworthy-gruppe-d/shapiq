@@ -117,6 +117,7 @@ Explanation Games
    TabularUncertaintyExplanation
    probly_uncertainty.ProblyUncertaintyGame
    probly_uncertainty.MemberPredictor
+   probly_uncertainty.RepresenterPredictor
 
 .. _games-valuation:
 
