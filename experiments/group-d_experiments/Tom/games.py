@@ -24,7 +24,7 @@ class ProblyImageGame(Game):
         self.image=np.asarray(image); self.wrapper=model if isinstance(model,ProblyModelWrapper) else ProblyModelWrapper(model)
         self.notion,self.target_class,self.batch_size=notion,target_class,batch_size
         self.segmentation=segmentation
-        self.masks=_segments(self.image.shape[-2:],segmentation,grid,labels,n_segments)
+        self.masks=_segments(self.image.shape[:2],segmentation,grid,labels,n_segments)
         self._cache={}
         empty=self._evaluate(np.zeros(self.masks.shape[0],bool)) if baseline is None else float(baseline)
         super().__init__(self.masks.shape[0],normalization_value=empty,**kwargs)
@@ -46,7 +46,7 @@ class ProblyImageGame(Game):
                 value=self.wrapper.predict_from_samples(samples,self.notion,self.target_class)
                 self._cache[key]=float(np.asarray(value).reshape(-1)[0])
                 return self._cache[key]
-            mask=np.any(self.masks[np.asarray(key)],axis=0) if np.any(key) else np.zeros(self.image.shape[-2:],bool)
+            mask=np.any(self.masks[np.asarray(key)],axis=0) if np.any(key) else np.zeros(self.image.shape[:2],bool)
             x=self.image.copy(); x[...,~mask]=0
             self._cache[key]=float(np.asarray(self.wrapper.predict(x[None,...],self.notion,self.target_class)).reshape(-1)[0])
         return self._cache[key]
@@ -62,7 +62,7 @@ class ProblyImageGame(Game):
         if patch_size is None:
             raise ValueError("Native patch masking requires a model exposing patch_embed.patch_size")
         if isinstance(patch_size, int): patch_size = (patch_size, patch_size)
-        height, width = self.image.shape[-2:]
+        height, width = self.image.shape[:2]
         ph, pw = patch_size
         gh, gw = height // ph, width // pw
         # Assign patch centers using the same spatial player masks used by the game.
@@ -84,7 +84,7 @@ class ProblyImageGame(Game):
             keys=missing[start:start+max(1,self.batch_size)]
             images=[]
             for key in keys:
-                mask=np.any(self.masks[np.asarray(key)],axis=0) if any(key) else np.zeros(self.image.shape[-2:],bool)
+                mask=np.any(self.masks[np.asarray(key)],axis=0) if any(key) else np.zeros(self.image.shape[:2],bool)
                 image=self.image.copy(); image[...,~mask]=0; images.append(image)
             values=np.asarray(self.wrapper.predict(np.stack(images),self.notion,self.target_class)).reshape(-1)
             self._cache.update(zip(keys,values.tolist()))
