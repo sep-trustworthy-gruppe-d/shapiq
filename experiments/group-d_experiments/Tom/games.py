@@ -31,12 +31,18 @@ class ProblyImageGame(Game):
     def _evaluate(self, coalition):
         key=tuple(np.asarray(coalition,dtype=bool));
         if key not in self._cache:
-            native = (self.segmentation == "patches" and self.wrapper.transformation is None
+            native = (self.segmentation == "patches"
                       and callable(getattr(self.wrapper.model, "predict_tokens", None)))
             if native:
-                logits=np.asarray(self.wrapper.model.predict_tokens(self.image[None,...],np.asarray(key)[None,:]))
+                active = self._active_vit_patches(np.asarray(key, dtype=bool))
+                predictor = self.wrapper.model
+                if callable(getattr(predictor, "predict_token_samples", None)):
+                    logits = np.asarray(predictor.predict_token_samples(
+                        self.image[None,...], active[None,:], num_samples=self.wrapper.num_samples))
+                else:
+                    logits = np.asarray(predictor.predict_tokens(self.image[None,...],active[None,:]))[:,None,:]
                 logits=logits-logits.max(axis=-1,keepdims=True); probs=np.exp(logits); probs/=probs.sum(axis=-1,keepdims=True)
-                samples=probs[:,None,:]
+                samples=probs
                 value=self.wrapper.predict_from_samples(samples,self.notion,self.target_class)
                 self._cache[key]=float(np.asarray(value).reshape(-1)[0])
                 return self._cache[key]
@@ -44,9 +50,30 @@ class ProblyImageGame(Game):
             x=self.image.copy(); x[...,~mask]=0
             self._cache[key]=float(np.asarray(self.wrapper.predict(x[None,...],self.notion,self.target_class)).reshape(-1)[0])
         return self._cache[key]
+    def _active_vit_patches(self, coalition):
+        """Map each ViT patch center to its coalition's grid/SLIC player."""
+        model = self.wrapper.model
+        if hasattr(model, "backbone"):
+            model = model.backbone
+        if hasattr(model, "model"):
+            model = model.model
+        patch_embed = getattr(model, "patch_embed", None)
+        patch_size = getattr(patch_embed, "patch_size", None)
+        if patch_size is None:
+            raise ValueError("Native patch masking requires a model exposing patch_embed.patch_size")
+        if isinstance(patch_size, int): patch_size = (patch_size, patch_size)
+        height, width = self.image.shape[-2:]
+        ph, pw = patch_size
+        gh, gw = height // ph, width // pw
+        # Assign patch centers using the same spatial player masks used by the game.
+        centers_y = np.minimum((np.arange(gh) + 0.5) * height / gh, height - 1).astype(int)
+        centers_x = np.minimum((np.arange(gw) + 0.5) * width / gw, width - 1).astype(int)
+        players = np.argmax(self.masks[:, centers_y[:, None], centers_x[None, :]], axis=0)
+        return coalition[players].reshape(-1)
+
     def value_function(self, coalitions):
         coalitions=np.asarray(coalitions,dtype=bool)
-        if (self.segmentation == "patches" and self.wrapper.transformation is None
+        if (self.segmentation == "patches"
                 and callable(getattr(self.wrapper.model, "predict_tokens", None))):
             return np.asarray([self._evaluate(c) for c in coalitions],dtype=float)
         missing=[]

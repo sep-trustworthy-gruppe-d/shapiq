@@ -7,7 +7,7 @@ class _ProblyExplainer:
     def __init__(self, game, *, index="SV", max_order=1, approximator="auto", budget=None, random_state=None, **kwargs):
         self.game=game; self.index=index; self.max_order=max_order; self.approximator=approximator
         self.exact = ExactComputer(game) if approximator == "exact" else None
-        aliases={"kernelshap":"regression","kernelshapiq":"regression","svarmiq":"svarm"}
+        aliases={"kernelshap":"regression","kernelshapiq":"regression"}
         resolved=aliases.get(approximator,approximator)
         self.explainer=None if self.exact else AgnosticExplainer(game,index=index,max_order=max_order,approximator=resolved,random_state=random_state,**kwargs)
         self.budget=budget

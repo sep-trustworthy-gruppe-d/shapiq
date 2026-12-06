@@ -1,4 +1,4 @@
-"""Run probly MC-Dropout and shapiq interaction analyses on example images."""
+"""Run user-prepared MC-Dropout predictors with shapiq on example images."""
 from __future__ import annotations
 
 import argparse
@@ -18,13 +18,36 @@ from Tom.visualization import plot_vision_summary, plot_model_heatmap_comparison
 from shapiq import ExactComputer
 
 
-DEFAULT_IMAGES=Path("~/probly/experiments/group-d_experiments/Tom/Pictures").expanduser()
+DEFAULT_IMAGES=(Path(__file__).resolve().parents[4] / "probly" / "experiments" / "group-d_experiments" / "Tom" / "Pictures")
 IMAGE_NAMES=("GoldenRetriever.jpeg", "DogCat.jpeg", "blurryFrog.jpeg")
 SAMPLES=10
 DROPOUT_P=.3
 BUDGET=512
 SEED=42
 GRID=(3,3)
+
+
+class MCDropoutPredictor:
+    """User-side callable returning ``(N, M, C)`` probabilities."""
+    def __init__(self, model, samples=SAMPLES):
+        self.model, self.samples = model, samples
+
+    def __call__(self, images):
+        import torch
+        x = torch.as_tensor(np.asarray(images), dtype=torch.float32, device=next(self.model.parameters()).device)
+        dropout = [module for module in self.model.modules() if isinstance(module, torch.nn.Dropout)]
+        states = [module.training for module in dropout]
+        for module in dropout: module.train(True)
+        try:
+            with torch.no_grad():
+                draws = []
+                for _ in range(self.samples):
+                    logits = self.model(x)
+                    if isinstance(logits, (tuple, list)): logits = logits[0]
+                    draws.append(torch.softmax(logits, dim=-1).cpu().numpy())
+            return np.stack(draws, axis=1)
+        finally:
+            for module, training in zip(dropout, states): module.train(training)
 
 
 def load_images(folder):
@@ -134,20 +157,21 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pretrained",action="store_true",help="load ImageNet pretrained timm ViT and torchvision VGG16 weights")
     parser.add_argument("--images",type=Path,default=DEFAULT_IMAGES)
-    parser.add_argument("--device",default="cpu",choices=("cpu","cuda"),help="inference device (default: cpu)")
+    parser.add_argument("--device",default="auto",choices=("auto","cpu","cuda"),help="inference device (default: auto-detect CUDA)")
     args=parser.parse_args()
     np.random.seed(SEED); torch.manual_seed(SEED)
+    device = "cuda" if args.device == "auto" and torch.cuda.is_available() else ("cpu" if args.device == "auto" else args.device)
     if not args.pretrained:
         parser.error("This detailed demo is intended for real models. Pass --pretrained to load ImageNet weights.")
     import torchvision
     from torchvision.models import VGG16_Weights
     categories=VGG16_Weights.DEFAULT.meta["categories"]
-    vit=ViTShapleyBackbone(model_name="vit_small_patch16_224",pretrained=True,device=args.device)
-    vgg=torchvision.models.vgg16(weights=VGG16_Weights.DEFAULT).to(args.device).eval()
+    vit=ViTShapleyBackbone(model_name="vit_small_patch16_224",pretrained=True,device=device)
+    vgg=torchvision.models.vgg16(weights=VGG16_Weights.DEFAULT).to(device).eval()
     for module in vgg.modules():
         if isinstance(module,torch.nn.Dropout): module.p=DROPOUT_P
-    models=[("ViT",ProblyModelWrapper(vit.model,transformation="dropout",num_samples=SAMPLES,transform_kwargs={"p":DROPOUT_P},mc_chunk_size=4)),
-            ("VGG-16",ProblyModelWrapper(vgg,transformation="dropout",num_samples=SAMPLES,transform_kwargs={"p":DROPOUT_P},mc_chunk_size=4))]
+    models=[("ViT",ProblyModelWrapper(MCDropoutPredictor(vit.model))),
+            ("VGG-16",ProblyModelWrapper(MCDropoutPredictor(vgg)))]
     images=load_images(args.images)
     print_header()
     vit_rows=[]; comparison_rows=[]; records=[]

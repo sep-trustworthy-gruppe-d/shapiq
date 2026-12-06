@@ -45,7 +45,7 @@ class ViTShapleyBackbone(ModelAdapter):
         super().__init__(model, device=self.device)
 
     def predict_tokens(self, images, active_patches):
-        """Predict after zeroing inactive patch tokens when timm exposes token APIs."""
+        """Run the ViT on active image patches only, dropping other tokens before blocks."""
         import torch
         model = self.model
         x = torch.as_tensor(images, dtype=torch.float32, device=self.device)
@@ -53,22 +53,62 @@ class ViTShapleyBackbone(ModelAdapter):
             return self.predict(images)
         with torch.no_grad():
             tokens = model.patch_embed(x)
-            if getattr(model, "cls_token", None) is not None:
-                cls = model.cls_token.expand(tokens.shape[0], -1, -1)
-                tokens = torch.cat((cls, tokens), dim=1)
-            if getattr(model, "pos_embed", None) is not None: tokens = tokens + model.pos_embed
-            mask = torch.as_tensor(active_patches, dtype=tokens.dtype, device=tokens.device)
-            if mask.ndim == 1: mask = mask[None, :]
-            offset = tokens.shape[1] - mask.shape[1]
-            tokens[:, offset:] *= mask[:, :, None]
+            if tokens.ndim == 4:
+                tokens = tokens.flatten(2).transpose(1, 2)
+            batch, patch_count, _ = tokens.shape
+            mask = torch.as_tensor(active_patches, dtype=torch.bool, device=tokens.device)
+            if mask.ndim == 1:
+                mask = mask.unsqueeze(0)
+            if mask.shape != (batch, patch_count):
+                raise ValueError(f"active_patches must have shape {(batch, patch_count)}, got {tuple(mask.shape)}")
+            prefix_count = 0
+            for name in ("cls_token", "dist_token"):
+                prefix = getattr(model, name, None)
+                if prefix is not None:
+                    tokens = torch.cat((prefix.expand(batch, -1, -1), tokens), dim=1)
+                    prefix_count += prefix.shape[1]
+            pos_embed = getattr(model, "pos_embed", None)
+            if pos_embed is not None:
+                if pos_embed.shape[1] != tokens.shape[1]:
+                    raise ValueError("ViT positional embedding length does not match patch tokens")
+                tokens = tokens + pos_embed
+            prefix_tokens = tokens[:, :prefix_count]
+            patch_tokens = tokens[:, prefix_count:]
+            # Current coalitional-game path supplies one image. Keep a generic batch
+            # fallback for equal-sized active subsets by padding only after selection.
+            selected = [patch_tokens[i, mask[i]] for i in range(batch)]
+            if not selected or len({len(row) for row in selected}) != 1:
+                raise ValueError("Batched token dropping requires equal active-token counts")
+            tokens = torch.cat((prefix_tokens, torch.stack(selected)), dim=1)
             tokens = model.pos_drop(tokens)
-            for block in model.blocks: tokens = block(tokens)
+            for block in model.blocks:
+                tokens = block(tokens)
             tokens = model.norm(tokens)
-            if getattr(model, "fc_norm", None) is not None: tokens = model.fc_norm(tokens.mean(dim=1))
-            elif getattr(model, "cls_token", None) is not None: tokens = tokens[:, 0]
-            else: tokens = tokens.mean(dim=1)
+            if getattr(model, "fc_norm", None) is not None:
+                patches = tokens[:, prefix_count:]
+                pooled = patches.mean(dim=1) if patches.shape[1] else torch.zeros_like(tokens[:, 0])
+                features = model.fc_norm(pooled)
+            elif prefix_count:
+                features = tokens[:, 0]
+            else:
+                features = tokens[:, prefix_count:].mean(dim=1)
             head = getattr(model, "head", None)
-            return (head(tokens) if head is not None else tokens).cpu().numpy()
+            return (head(features) if head is not None else features).cpu().numpy()
+
+
+    def predict_token_samples(self, images, active_patches, num_samples=16):
+        """Optionally sample token-masked predictions with the model's dropout layers."""
+        import torch
+        dropouts = [module for module in self.model.modules() if isinstance(module, torch.nn.Dropout)]
+        states = [module.training for module in dropouts]
+        for module in dropouts:
+            module.train(True)
+        try:
+            return np.stack([self.predict_tokens(images, active_patches) for _ in range(num_samples)], axis=1)
+        finally:
+            for module, training in zip(dropouts, states):
+                module.train(training)
+
 
 
 ViTAdapter = ViTShapleyBackbone
