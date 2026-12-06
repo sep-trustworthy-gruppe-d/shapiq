@@ -1,18 +1,18 @@
-"""Compare the two member predictors of the probly uncertainty game on a photo of a cat.
+"""Explain the uncertainty of a vision transformer with Monte Carlo dropout on a photo of a cat.
 
-Variant A wires a probly representer around a Hugging Face vision transformer by hand and hands
-it to :class:`RepresenterPredictor`; variant B, :class:`ProblyViT`, does the same in one call.
-Both explain the total (TU), aleatoric (AU), and epistemic (EU) uncertainty of Monte Carlo
-dropout with the exact Shapley values of four players: the quadrants of the image.
+:class:`ProblyViT` (variant B) builds the members around a Hugging Face vision transformer in one
+call. The script explains their total (TU), aleatoric (AU), and epistemic (EU) uncertainty with
+the exact Shapley values of four players: the quadrants of the image. How to build the same
+members by hand with :class:`RepresenterPredictor` (variant A) is shown in the README next to
+this file.
 
-The script prints the Shapley values of both variants, checks efficiency and
-phi_TU = phi_AU + phi_EU, times both variants, and saves two images to ``output/`` next to this
-file: the crop with its quadrants, and a heatmap of the Shapley values. The first run downloads
-the model (about 350 MB).
+The script prints the Shapley values, checks efficiency and phi_TU = phi_AU + phi_EU, times the
+run, and saves two images to ``output/`` next to this file: the crop with its quadrants, and a
+heatmap of the Shapley values. The first run downloads the model (about 350 MB).
 
 Run it from the repository root::
 
-    uv run python examples/probly_uncertainty/compare_variants.py
+    uv run python examples/probly_uncertainty/explain_cat.py
 """
 
 from __future__ import annotations
@@ -23,21 +23,11 @@ from typing import TYPE_CHECKING
 
 import matplotlib.pyplot as plt
 import numpy as np
-import torch
 from matplotlib.colors import LinearSegmentedColormap, TwoSlopeNorm
-from probly import method
-from probly.representer import representer
 from skimage import data
-from transformers import ViTForImageClassification, ViTImageProcessor
 
 from shapiq import ExactComputer
-from shapiq_games.probly_uncertainty import (
-    ProblyUncertaintyGame,
-    ProblyViT,
-    RepresenterPredictor,
-)
-from shapiq_games.vision._regions import token_players
-from shapiq_games.vision._vit import VIT_MODEL_ID
+from shapiq_games.probly_uncertainty import ProblyUncertaintyGame, ProblyViT
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -66,42 +56,6 @@ def load_cat() -> np.ndarray:
     return image[top : top + CROP, left : left + CROP]
 
 
-class Logits(torch.nn.Module):
-    """Variant A by hand: return the logits of the Hugging Face model as a tensor, for probly."""
-
-    def __init__(self, model: ViTForImageClassification) -> None:
-        super().__init__()
-        self.model = model
-
-    def forward(
-        self, pixel_values: torch.Tensor, bool_masked_pos: torch.Tensor | None = None
-    ) -> torch.Tensor:
-        return self.model(pixel_values=pixel_values, bool_masked_pos=bool_masked_pos).logits
-
-
-def build_variant_a(image: np.ndarray) -> RepresenterPredictor:
-    """Load the model and build the representer by hand, as the docstring of variant A says."""
-    processor = ViTImageProcessor.from_pretrained(VIT_MODEL_ID)
-    model = ViTForImageClassification.from_pretrained(VIT_MODEL_ID).eval()
-    # the classifier has no mask token; a zero one, as in shapiq's ViTTokenModel and variant B.
-    # The model's own dropout is 0.0, so unlike variant B there is nothing to switch off.
-    hidden_size = model.config.hidden_size
-    model.vit.embeddings.mask_token = torch.nn.Parameter(torch.zeros(1, 1, hidden_size))
-    dropout_model = method.dropout(
-        Logits(model), p=P, predictor_type="logit_classifier", shared_mask=True
-    )
-    members = representer(dropout_model, num_samples=NUM_SAMPLES)
-    pixel_values = processor(images=[image], return_tensors="pt")["pixel_values"]
-    side = model.config.image_size // model.config.patch_size  # 12 patches per side
-    return RepresenterPredictor(
-        members,
-        pixel_values,
-        token_players(side, GRID, GRID),
-        seed=SEED,
-        batch_size=BATCH_SIZE,
-    )
-
-
 def build_variant_b(image: np.ndarray) -> ProblyViT:
     """Load the model and build everything in one call."""
     return ProblyViT.from_pretrained(
@@ -109,7 +63,7 @@ def build_variant_b(image: np.ndarray) -> ProblyViT:
     )
 
 
-def explain(predictor: RepresenterPredictor | ProblyViT) -> dict[str, dict]:
+def explain(predictor: ProblyViT) -> dict[str, dict]:
     """Return the Shapley values, v(empty), and v(N) of the game for every uncertainty."""
     results = {}
     for uncertainty in UNCERTAINTIES:
@@ -126,7 +80,7 @@ def explain(predictor: RepresenterPredictor | ProblyViT) -> dict[str, dict]:
 
 def run(
     name: str,
-    build: Callable[[np.ndarray], RepresenterPredictor | ProblyViT],
+    build: Callable[[np.ndarray], ProblyViT],
     image: np.ndarray,
 ) -> dict:
     """Build a variant and explain it, timing both steps."""
@@ -253,19 +207,14 @@ def save_heatmap(image: np.ndarray, regions: np.ndarray, variants: list[dict], p
 
 
 def main() -> None:
-    """Explain both variants, print the comparison, and save the two images."""
+    """Explain variant B, print the results, and save the two images."""
     image = load_cat()
-    variants = [run("A", build_variant_a, image), run("B", build_variant_b, image)]
-    variant_b = variants[1]["predictor"]
+    variants = [run("B", build_variant_b, image)]
+    variant_b = variants[0]["predictor"]
 
     print_prediction(variant_b)
     for variant in variants:
         print_variant(variant)
-    difference = max(
-        np.abs(variants[0]["results"][u]["phi"] - variants[1]["results"][u]["phi"]).max()
-        for u in UNCERTAINTIES
-    )
-    print(f"\nA vs. B, max |phi_A - phi_B| over all games: {difference:.2e}")
 
     OUTPUT.mkdir(exist_ok=True)
     regions = pixel_players(variant_b)
