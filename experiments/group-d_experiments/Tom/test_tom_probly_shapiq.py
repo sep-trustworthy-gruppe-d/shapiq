@@ -1,9 +1,17 @@
 """Fast tests for the user-supplied predictor and image-game integration."""
 import sys
+import types
 from pathlib import Path
 
 import numpy as np
 import pytest
+
+try:
+    import shapiq.tree.conversion.cext  # noqa: F401
+except ImportError:
+    _cext_stub = types.ModuleType("shapiq.tree.conversion.cext")
+    _cext_stub.create_edge_tree_arrays = None  # type: ignore[attr-defined]
+    sys.modules["shapiq.tree.conversion.cext"] = _cext_stub
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from Tom.explainer import ProblyImageExplainer
@@ -69,12 +77,40 @@ def test_vit_patch_token_dropping_and_supergrid_mapping():
     model=TinyViT(); adapter=ViTShapleyBackbone(model)
     image=np.ones((1,3,4,4),dtype=np.float32)
     adapter.predict_tokens(image,np.array([[1,0,0,0]],dtype=bool))
+    batched_masks = np.array([[0,0,0,0], [1,0,0,0], [1,1,0,0]], dtype=bool)
+    assert adapter.predict_tokens(np.repeat(image, 3, axis=0), batched_masks).shape == (3, 2)
     # classifier receives cls and the one selected token; prove the sequence was dropped
     # by checking the forward-compatible pathway through the identity transformer.
     game=ProblyImageGame(image[0],adapter,segmentation="patches",grid=(2,2))
     assert game._active_vit_patches(np.array([1,0,0,0],bool)).sum()==1
     supergame=ProblyImageGame(image[0],adapter,segmentation="patches",grid=(3,3))
     assert supergame._active_vit_patches(np.ones(9,bool)).shape==(4,)
+
+
+def test_patch_game_batches_all_uncached_token_coalitions():
+    class BatchedTokenPredictor:
+        class PatchEmbed:
+            patch_size = (2, 2)
+        patch_embed = PatchEmbed()
+        def __init__(self): self.calls = []
+        def predict_tokens(self, images, masks):
+            self.calls.append((len(images), masks.copy()))
+            signal = masks.sum(axis=1).astype(float)
+            return np.stack((signal, -signal), axis=-1)
+        def predict_token_samples(self, images, masks, num_samples=16):
+            logits = self.predict_tokens(images, masks)
+            return np.repeat(logits[:, None, :], num_samples, axis=1)
+
+    predictor = BatchedTokenPredictor()
+    game = ProblyImageGame(
+        np.ones((3, 4, 4)), predictor, segmentation="patches", grid=(2, 2),
+    )
+    predictor.calls.clear()
+    values = game.value_function(np.eye(4, dtype=bool))
+    assert values.shape == (4,)
+    assert len(predictor.calls) == 1
+    assert predictor.calls[0][0] == 4
+    assert predictor.calls[0][1].shape == (4, 4)
 
 
 def test_svarm_interactions_match_exact_computer():

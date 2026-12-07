@@ -4,10 +4,23 @@ from __future__ import annotations
 import argparse
 import sys
 import time
+import types
 from pathlib import Path
 
 import numpy as np
 import torch
+
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+
+try:
+    import shapiq.tree.conversion.cext  # noqa: F401
+except ImportError:
+    _cext_stub = types.ModuleType("shapiq.tree.conversion.cext")
+    _cext_stub.create_edge_tree_arrays = None  # type: ignore[attr-defined]
+    sys.modules["shapiq.tree.conversion.cext"] = _cext_stub
+
 torch.set_num_threads(2)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -19,7 +32,7 @@ from shapiq import ExactComputer
 
 
 DEFAULT_IMAGES=(Path(__file__).resolve().parents[4] / "probly" / "experiments" / "group-d_experiments" / "Tom" / "Pictures")
-IMAGE_NAMES=("GoldenRetriever.jpeg", "DogCat.jpeg", "blurryFrog.jpeg")
+IMAGE_NAMES=("GoldenRetriever.jpeg", "DogCat.jpeg", "blurryFrog.jpeg", "GuitarDog.jpeg")
 SAMPLES=10
 DROPOUT_P=.3
 BUDGET=512
@@ -166,7 +179,7 @@ def main():
     import torchvision
     from torchvision.models import VGG16_Weights
     categories=VGG16_Weights.DEFAULT.meta["categories"]
-    vit=ViTShapleyBackbone(model_name="vit_small_patch16_224",pretrained=True,device=device)
+    vit=ViTShapleyBackbone(model_name="vit_small_patch16_224",pretrained=True,device=device,drop_rate=DROPOUT_P)
     vgg=torchvision.models.vgg16(weights=VGG16_Weights.DEFAULT).to(device).eval()
     for module in vgg.modules():
         if isinstance(module,torch.nn.Dropout): module.p=DROPOUT_P
@@ -181,6 +194,7 @@ def main():
         masks=None; image_result={"image_name":image_name,"image":image}
         for model_name,wrapper in models:
             started=time.perf_counter()
+            torch.manual_seed(SEED)
             prediction=class_topology(wrapper,image)
             target=prediction["top1"]
             target_exp=run_explanation(image,wrapper,target,"target_probability")
