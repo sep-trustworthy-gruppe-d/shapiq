@@ -58,7 +58,7 @@ def representer_predict_samples(representer: Any) -> Callable[[Any], Any]:
     For torch models, array batches become tensors on the device of the model (floats in the dtype
     of its weights, integers such as token ids stay integers) and the model runs without gradients
     in evaluation mode, e.g. with fixed batch normalization; probly switches on random layers such
-    as dropout itself while it samples. A batch that is a dict (e.g. ``input_ids`` and
+    as dropout itself while it samples. The modes of the model are restored after every call. A batch that is a dict (e.g. ``input_ids`` and
     ``attention_mask``) is passed as keyword arguments.
     """
 
@@ -71,8 +71,7 @@ def representer_predict_samples(representer: Any) -> Callable[[Any], Any]:
     )
     if not modules:
         return lambda batch: _samples_to_numpy(call(batch))
-    for module in modules:
-        module.eval()
+    parts = [part for module in modules for part in module.modules()]
 
     weight = next(modules[0].parameters(), None)
     device = weight.device if weight is not None else torch.device("cpu")
@@ -85,11 +84,18 @@ def representer_predict_samples(representer: Any) -> Callable[[Any], Any]:
         return tensor.to(device, dtype) if tensor.is_floating_point() else tensor.to(device)
 
     def predict_samples(batch: Any) -> Any:
-        with torch.no_grad():
-            if isinstance(batch, dict):
-                sample = representer(**{key: to_tensor(value) for key, value in batch.items()})
-            else:
-                sample = representer(to_tensor(batch))
+        modes = [part.training for part in parts]
+        try:  # evaluation mode only while predicting: the user's model keeps its modes
+            for part in parts:
+                part.training = False
+            with torch.no_grad():
+                if isinstance(batch, dict):
+                    sample = representer(**{key: to_tensor(value) for key, value in batch.items()})
+                else:
+                    sample = representer(to_tensor(batch))
+        finally:
+            for part, mode in zip(parts, modes, strict=True):
+                part.training = mode
         return _samples_to_numpy(sample)
 
     return predict_samples

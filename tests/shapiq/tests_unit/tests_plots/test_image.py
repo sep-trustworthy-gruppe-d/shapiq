@@ -56,10 +56,10 @@ def test_interaction_lines(image) -> None:
     _, (left, _) = image_plot(iv, image, grid=3)
     assert len(left.lines) == 0
     _, (left, _) = image_plot(iv, image, grid=3, interactions=4)
-    assert len(left.lines) == 4
+    assert len(left.lines) == 2 * 4  # every pair: a white halo and the colored line
     assert left.get_xlim() == (-0.5, 29.5)  # the lines keep the image in place
     _, (left, _) = image_plot(iv, image, grid=3, interactions=1000)  # all 36 pairs
-    assert len(left.lines) == 36
+    assert len(left.lines) == 2 * 36
     _, (left, _) = image_plot(make_values(9, max_order=1), image, grid=3, interactions=5)
     assert len(left.lines) == 0  # no pairs to draw
 
@@ -70,8 +70,9 @@ def test_focus_shows_the_interactions_with_one_region(image) -> None:
     heat = left.images[1].get_array()
     assert heat[15, 0] == pytest.approx(iv[(3, 4)])  # region 3 shows its interaction with 4
     assert heat[15, 15] == 0  # the focused region itself
-    assert left.get_title(loc="left") == "Interaction with region 4"
-    assert len(left.lines) == 3  # only pairs with region 4
+    assert left.get_title(loc="left") == "Interactions with region 4"
+    assert len(left.lines) == 2 * 3  # only pairs with region 4
+    assert any(t.get_text() == f"own {iv[(4,)]:+.3g}" for t in left.texts)  # its own effect
     labels = [t.get_text() for t in right.get_yticklabels()]
     assert all("4" in label for label in labels)  # only groups that contain region 4
 

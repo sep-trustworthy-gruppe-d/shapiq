@@ -10,8 +10,8 @@ import numpy as np
 from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.patches import Patch
 
-from ._config import BLUE, NEUTRAL, RED
-from .utils import player_names
+from ._config import BLUE, LINES, NEUTRAL, RED
+from .utils import player_names, strength_color
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -76,6 +76,11 @@ def _region_centers(
     return centers_x, centers_y, counts
 
 
+def _value_color(value: float) -> str:
+    """Red for positive and blue for negative values, as in the bar plot."""
+    return RED.hex if value >= 0 else BLUE.hex
+
+
 def _draw_regions(
     fig: Figure,
     ax: Axes,
@@ -85,31 +90,91 @@ def _draw_regions(
     values: np.ndarray,
     names: Sequence[str],
     limit: float,
-    heading: str = "Effect of each region",
+    heading: str,
+    colorbar_label: str,
     focus: int | None = None,
+    focus_value: float = 0.0,
+    compact: bool = False,
 ) -> None:
-    """Draw the value of every region over the image; outline the ``focus`` region."""
+    """Draw the value of every region over the image and label the regions.
+
+    The ``focus`` region is outlined and labeled with its own effect. With ``compact`` labels, a
+    node at the center of every region shows its value as in the network plot (larger and more
+    intense for stronger values), with the name above and the value below it, and the regions are
+    colored more lightly, so that the lines between the nodes stand out.
+    """
     cmap = LinearSegmentedColormap.from_list("image_plot", [BLUE.hex, NEUTRAL.hex, RED.hex])
     ax.imshow(image, cmap="gray" if image.ndim == _GRAYSCALE_NDIM else None)
-    heat = ax.imshow(values[regions], cmap=cmap, vmin=-limit, vmax=limit, alpha=0.55)
+    heat = ax.imshow(
+        values[regions], cmap=cmap, vmin=-limit, vmax=limit, alpha=0.35 if compact else 0.55
+    )
     if focus is not None and (regions == focus).any():
-        ax.contour(regions == focus, levels=[0.5], colors="black", linewidths=2.5)
+        ax.contour(regions == focus, levels=[0.5], colors="#333333", linewidths=2.5)
     if len(values) <= _MAX_LABELED_PLAYERS:  # label every region at its center
         centers_x, centers_y, counts = _region_centers(regions, len(values))
         for player in map(int, np.flatnonzero(counts)):
-            text = "focus" if player == focus else f"{values[player]:+.3g}"
-            ax.text(
-                centers_x[player],
-                centers_y[player],
-                f"{names[player]}\n{text}",
-                ha="center",
-                va="center",
-                fontsize=9,
-                bbox={"fc": "white", "ec": "none", "alpha": 0.7, "pad": 1.5},
-            )
+            x, y = centers_x[player], centers_y[player]
+            is_focus = player == focus
+            value = focus_value if is_focus else values[player]
+            text = f"own {value:+.3g}" if is_focus else f"{value:+.3g}"
+            box = {"fc": "white", "ec": "none", "alpha": 0.8, "pad": 1.5}
+            if compact:  # a node as in the network plot, name above and value below it
+                strength = abs(value) / limit
+                diameter = 10 + 24 * np.sqrt(min(strength, 1.0))
+                ax.scatter(
+                    x,
+                    y,
+                    s=diameter**2,
+                    color=[strength_color(value, strength)],
+                    edgecolors="black" if is_focus else "white",
+                    linewidths=1.5,
+                    zorder=6,
+                )
+                for label, shift, color, weight in (
+                    (names[player], diameter / 2 + 7, "black", "bold"),
+                    (text, -diameter / 2 - 7, _value_color(value), "normal"),
+                ):
+                    ax.annotate(
+                        label,
+                        (x, y),
+                        xytext=(0, shift),
+                        textcoords="offset points",
+                        ha="center",
+                        va="center",
+                        fontsize=8,
+                        fontweight=weight,
+                        color=color,
+                        zorder=7,
+                        bbox=box,
+                    )
+            else:
+                ax.text(
+                    x,
+                    y,
+                    names[player],
+                    ha="center",
+                    va="bottom",
+                    fontsize=9,
+                    zorder=6,
+                    fontweight="bold",
+                    bbox=box,
+                )
+                ax.text(
+                    x,
+                    y,
+                    text,
+                    ha="center",
+                    va="top",
+                    fontsize=9,
+                    zorder=6,
+                    color=_value_color(value),
+                    bbox=box,
+                )
     ax.set_axis_off()
     ax.set_title(heading, loc="left")
-    fig.colorbar(heat, ax=ax, fraction=0.046, pad=0.02)
+    colorbar = fig.colorbar(heat, ax=ax, fraction=0.046, pad=0.02)
+    colorbar.set_label(colorbar_label)
+    colorbar.outline.set_visible(False)
 
 
 def _draw_lines(
@@ -119,23 +184,45 @@ def _draw_lines(
     limit: float,
     n_players: int,
 ) -> None:
-    """Draw pairwise interactions as lines between the centers of their regions."""
+    """Draw pairwise interactions as lines between the centers of their regions.
+
+    As in the network plot, stronger interactions are wider and more opaque. The value of every
+    line is written at its middle.
+    """
     centers_x, centers_y, counts = _region_centers(regions, n_players)
     x_limits, y_limits = ax.get_xlim(), ax.get_ylim()
     for (i, j), value in pairs.items():
         if counts[i] == 0 or counts[j] == 0:  # a player without pixels has no place on the image
             continue
+        strength = abs(value) / limit
+        xs, ys = [centers_x[i], centers_x[j]], [centers_y[i], centers_y[j]]
         ax.plot(
-            [centers_x[i], centers_x[j]],
-            [centers_y[i], centers_y[j]],
-            color=RED.hex if value >= 0 else BLUE.hex,
-            linewidth=1.5 + 6 * abs(value) / limit,
-            alpha=0.85,
+            xs,
+            ys,
+            color="white",
+            linewidth=3.5 + 6 * strength,
+            alpha=0.7,
             solid_capstyle="round",
             zorder=3,
+        )  # a halo, so that lines show on any image
+        ax.plot(
+            xs,
+            ys,
+            color=strength_color(value, strength, min_weight=0.35),
+            linewidth=1.5 + 6 * strength,
+            solid_capstyle="round",
+            zorder=4,
         )
-        ax.scatter(
-            [centers_x[i], centers_x[j]], [centers_y[i], centers_y[j]], s=18, c="black", zorder=4
+        ax.text(
+            sum(xs) / 2,
+            sum(ys) / 2,
+            f"{value:+.2g}",
+            ha="center",
+            va="center",
+            fontsize=7.5,
+            color=_value_color(value),
+            zorder=5,
+            bbox={"fc": "white", "ec": "none", "alpha": 0.85, "pad": 1},
         )
     ax.set_xlim(x_limits)
     ax.set_ylim(y_limits)
@@ -150,15 +237,16 @@ def _draw_effects(
 ) -> None:
     """Draw the strongest effects of single regions and of groups of regions as bars."""
     values = list(effects.values())
-    colors = [RED.hex if value >= 0 else BLUE.hex for value in values]
-    bars = ax.barh(range(len(values)), values, height=0.55, color=colors)
-    ax.bar_label(bars, fmt="%+.3g", padding=3, fontsize=9)
-    ax.set_yticks(range(len(values)), [" & ".join(names[i] for i in key) for key in effects])
+    bars = ax.barh(range(len(values)), values, height=0.55, color=[_value_color(v) for v in values])
+    labels = ax.bar_label(bars, fmt="%+.3g", padding=3, fontsize=9)
+    for label, value in zip(labels, values, strict=True):
+        label.set_color(_value_color(value))
+    ax.set_yticks(range(len(values)), [" x ".join(names[i] for i in key) for key in effects])
     ax.invert_yaxis()
-    ax.axvline(0, color="#c2c2c2", lw=1)
+    ax.axvline(0, color=LINES.hex, lw=1)
     ax.set_xlim(-limit * 1.6, limit * 1.6)
     ax.set_axisbelow(True)
-    ax.grid(axis="x", color="#e7e7e7", lw=1)
+    ax.grid(axis="x", color="#eeeeee", lw=1)
     ax.tick_params(length=0)
     for spine in ax.spines.values():
         spine.set_visible(False)
@@ -169,7 +257,7 @@ def _draw_effects(
     has_groups = any(len(key) > 1 for key in effects)
     ax.set_xlabel(what)
     ax.set_title(
-        "Strongest effects" + (" (regions and groups A & B)" if has_groups else " (regions)"),
+        "Strongest effects" + (" (regions and groups A x B)" if has_groups else " (regions)"),
         loc="left",
     )
     ax.legend(
@@ -271,14 +359,16 @@ def image_plot(
     )
     effects = {key: float(interaction_values[key]) for key in ranked[:top_k]}
     lines = dict(sorted(pairs.items(), key=lambda kv: -abs(kv[1]))[:interactions])
+    what = "interaction value" if value_label is None else f"effect on {value_label}"
     if focus is None:
         region_values = np.array([interaction_values[(i,)] for i in range(n_players)])
-        heading = "Effect of each region"
+        heading, colorbar_label = "Effect of each region", what
     else:  # the interaction of every region with the focused one
         region_values = np.array(
             [interaction_values[(focus, i)] if i != focus else 0.0 for i in range(n_players)]
         )
-        heading = f"Interaction with region {names[focus]}"
+        heading = f"Interactions with region {names[focus]}"
+        colorbar_label = f"interaction with region {names[focus]}"
     limit = max(
         float(np.abs(region_values).max()),
         *map(abs, effects.values()),
@@ -298,7 +388,10 @@ def image_plot(
         names=names,
         limit=limit,
         heading=heading,
+        colorbar_label=colorbar_label,
         focus=focus,
+        focus_value=interaction_values[(focus,)] if focus is not None else 0.0,
+        compact=bool(lines),
     )
     if lines:
         _draw_lines(left, regions, lines, limit, n_players)

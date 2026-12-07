@@ -251,3 +251,15 @@ def test_other_probly_methods(method, kwargs, kind) -> None:
     np.testing.assert_allclose(values, explainer.explain(x).values)
     full = explainer.imputer(np.ones((1, 4), bool))[0] + explainer.baseline_value
     assert values.sum() == pytest.approx(full, abs=1e-5)
+
+
+def test_the_model_keeps_its_training_mode(image) -> None:
+    """Predictions run in evaluation mode, but the model passed in is not changed."""
+    model = ViTLogits().train()
+    rep = representer(ensemble(model, num_members=2))
+    members = list(rep.predictor)
+    for member in members:
+        member.train()
+    explainer = ProblyExplainer(rep, grid=GRID, approximator="exact")
+    explainer.explain(image)
+    assert all(member.training for member in members)

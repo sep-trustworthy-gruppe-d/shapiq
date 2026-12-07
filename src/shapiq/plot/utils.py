@@ -83,6 +83,32 @@ def format_labels(
     return " x ".join([str(feature_mapping[f]) for f in feature_tuple])
 
 
+def strength_color(
+    value: float, strength: float, *, min_weight: float = 0.2
+) -> tuple[float, float, float, float]:
+    """Red for positive and blue for negative values, paler for weaker ones, as in the network plot.
+
+    The color is mixed with white instead of made transparent, so that it stays opaque on any
+    background.
+
+    Args:
+        value: The value; its sign chooses the color.
+        strength: The size of the value relative to the largest one, from 0 to 1.
+        min_weight: How much color the weakest values keep. Defaults to ``0.2``.
+
+    Returns:
+        The RGBA color.
+    """
+    from matplotlib.colors import to_rgba
+
+    from ._config import BLUE, RED
+
+    weight = min_weight + (1 - min_weight) * min(max(strength, 0.0), 1.0)
+    base = np.array(to_rgba(RED.hex if value >= 0 else BLUE.hex))[:3]
+    r, g, b = weight * base + (1 - weight)
+    return float(r), float(g), float(b), 1.0
+
+
 def player_names(
     feature_names: Sequence[object] | Mapping[int, object] | None, n_players: int
 ) -> list[str]:
