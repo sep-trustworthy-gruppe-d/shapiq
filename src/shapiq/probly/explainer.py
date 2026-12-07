@@ -177,9 +177,60 @@ class ProblyExplainer(Explainer):
         Returns:
             The interaction values over the players.
         """
+        self._fit(x)
+        return self._approximate(budget, random_state)
+
+    def explain_decomposition(
+        self, x: Any, budget: int | None = None, *, random_state: int | None = None
+    ) -> dict[str, InteractionValues]:
+        """Explain the total, aleatoric and epistemic uncertainty of one input at once.
+
+        The model predicts every coalition only once, and all three uncertainties come from these
+        predictions: this costs about as much as one explanation instead of three, and gives the
+        same values as three explanations with the same ``random_state``. All three use the same
+        coalitions. With ``approximator="exact"`` (or any approximator that is linear in the game,
+        e.g. the regression of Shapley values), every value of the total uncertainty is then
+        exactly the sum of its aleatoric and epistemic value. The result fits
+        :func:`~shapiq.plot.heatmap_plot`.
+
+        Args:
+            x: The input, in the form the model's ``prepare`` or the masker expects.
+            budget: Number of coalitions to evaluate. Defaults to ``min(2**n_players, 2048)``.
+                Ignored for ``approximator="exact"``.
+            random_state: The seed of the approximator for this call. Defaults to the one of the
+                explainer, else one seed is drawn for all three.
+
+        Returns:
+            The interaction values of ``"total"``, ``"aleatoric"`` and ``"epistemic"``.
+
+        Example:
+            >>> ivs = explainer.explain_decomposition(x)
+            >>> heatmap_plot(ivs, value_label="uncertainty")
+        """
+        if random_state is None:
+            random_state = self._random_state
+        if random_state is None:  # one seed: the three explanations sample the same coalitions
+            random_state = int(np.random.default_rng().integers(2**31))
+        imputer = cast("ProblyImputer", self.imputer)
+        chosen = imputer.uncertainty
+        self._fit(x)
+        try:
+            explanations = {}
+            for kind in ("total", "aleatoric", "epistemic"):
+                imputer.use_uncertainty(kind)
+                explanations[kind] = self._approximate(budget, random_state)
+        finally:
+            imputer.use_uncertainty(chosen)
+        return explanations
+
+    def _fit(self, x: Any) -> None:
+        """Prepare the input and set it as the input of the game."""
         if self._prepare is not None:
             x = self._prepare(x)
         self.imputer.fit(x)
+
+    def _approximate(self, budget: int | None, random_state: int | None) -> InteractionValues:
+        """Explain the uncertainty of the fitted input with the approximator of the explainer."""
         n_players = self.imputer.n_players
         self._approximator = setup_approximator(
             self._approximator_spec,

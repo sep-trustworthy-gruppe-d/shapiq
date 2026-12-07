@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 
@@ -31,6 +31,10 @@ class ProblyImputer(Imputer):
     For a coalition, the masker removes the absent players from the input, the model predicts
     several times, and the uncertainty of these predictions is the value. The number of players is
     read from the explained input, so inputs of different size (e.g. graphs) work.
+
+    The model predicts every coalition of an input only once: the total, aleatoric and epistemic
+    uncertainty of the predictions are all kept, so that switching the measure with
+    :meth:`use_uncertainty` needs no further model calls.
     """
 
     def __init__(
@@ -67,6 +71,8 @@ class ProblyImputer(Imputer):
         self.uncertainty, self.task, self.from_logits = uncertainty, task, from_logits
         self.batch_size = batch_size
         self._empty_value = 0.0 if empty_value is None and not masker.empty_ok else empty_value
+        self._x: Any = None
+        self._known: dict[bytes, dict[object, float]] = {}  # coalition -> uncertainty per kind
         super().__init__(
             predict_samples,
             np.zeros((1, 1)),  # background data of the base class, unused
@@ -96,35 +102,81 @@ class ProblyImputer(Imputer):
             msg = "The input has no players."
             raise ValueError(msg)
         self._x, self.n_players = x, int(n_players)
-        # Game sized these at init; resize them and drop the cached values of the last input
+        self._known = {}  # the uncertainties of the last input are not those of this one
+        # Game sized these at init; resize them
         self.empty_coalition = np.zeros(self.n_players, dtype=bool)
         self.grand_coalition = np.ones(self.n_players, dtype=bool)
+        self._reset_values()
+        return self
+
+    def use_uncertainty(
+        self, uncertainty: UncertaintyKind | Callable[[np.ndarray], np.ndarray]
+    ) -> ProblyImputer:
+        """Switch the uncertainty measure of the game for the explained input.
+
+        The uncertainties of the coalitions predicted so far are reused, so a switch between
+        ``"total"``, ``"aleatoric"`` and ``"epistemic"`` calls the model for no coalition again.
+
+        Args:
+            uncertainty: ``"total"``, ``"aleatoric"``, ``"epistemic"`` or a custom function.
+
+        Returns:
+            The imputer.
+        """
+        self.uncertainty = uncertainty
+        if self._x is not None:
+            self._reset_values()
+        return self
+
+    def _reset_values(self) -> None:
+        """Compute the value of the empty coalition and drop the values derived from the old one."""
         self._empty_coalition_value_property = self._grand_coalition_value_property = None
         self.game_values = {}
         self.empty_prediction = float(self.value_function(np.zeros((1, self.n_players), bool))[0])
         self.normalization_value = self.empty_prediction
-        return self
+
+    def _kinds(self) -> tuple[object, ...]:
+        """The measures computed from every prediction: all three, or the custom function."""
+        if callable(self.uncertainty):
+            return (self.uncertainty,)
+        return ("total", "aleatoric", "epistemic")
 
     def value_function(self, coalitions: np.ndarray) -> np.ndarray:
-        """Return the uncertainty of the model for each coalition (``(n_coalitions, n_players)``)."""
+        """Return the uncertainty of the model for each coalition (``(n_coalitions, n_players)``).
+
+        Coalitions predicted before for this input are not predicted again.
+        """
         coalitions = np.asarray(coalitions, dtype=bool)
         values = np.zeros(len(coalitions))
-        todo = np.arange(len(coalitions))
-        if self._empty_value is not None:
-            is_empty = ~coalitions.any(axis=1)
-            values[is_empty] = self._empty_value
-            todo = todo[~is_empty]
-        for start in range(0, len(todo), self.batch_size):
-            rows = todo[start : start + self.batch_size]
+        keys = [np.packbits(coalition).tobytes() for coalition in coalitions]
+        todo = []
+        for i, key in enumerate(keys):
+            if self._empty_value is not None and not coalitions[i].any():
+                values[i] = self._empty_value
+            elif self.uncertainty in self._known.get(key, {}):
+                values[i] = self._known[key][self.uncertainty]
+            else:
+                todo.append(i)
+        first: dict[bytes, int] = {}  # a coalition asked twice is predicted once
+        for i in todo:
+            first.setdefault(keys[i], i)
+        new = list(first.values())
+        for start in range(0, len(new), self.batch_size):
+            rows = new[start : start + self.batch_size]
             batch = self.masker.collate([self.masker.mask(self.x, coalitions[i]) for i in rows])
-            out = compute_uncertainty(
-                self._predict_samples(batch),
-                self.uncertainty,
-                self.task,
-                from_logits=self.from_logits,
-            )
-            if len(out) != len(rows):
-                msg = f"predict_samples returned {len(out)} inputs for a batch of {len(rows)}."
-                raise ValueError(msg)
-            values[rows] = out
+            predictions = self._predict_samples(batch)
+            for kind in self._kinds():
+                out = compute_uncertainty(
+                    predictions,
+                    cast("UncertaintyKind | Callable[[np.ndarray], np.ndarray]", kind),
+                    self.task,
+                    from_logits=self.from_logits,
+                )
+                if len(out) != len(rows):
+                    msg = f"predict_samples returned {len(out)} inputs for a batch of {len(rows)}."
+                    raise ValueError(msg)
+                for i, value in zip(rows, out, strict=True):
+                    self._known.setdefault(keys[i], {})[kind] = float(value)
+        for i in todo:
+            values[i] = self._known[keys[i]][self.uncertainty]
         return values

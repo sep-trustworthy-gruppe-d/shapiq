@@ -9,6 +9,7 @@ model made uncertainty-aware with ``probly`` as a representer, e.g. a vision tra
     rep = uncertainty_representer(vit, method="dropout", p=0.1, num_samples=8)
     explainer = ProblyExplainer(rep, grid=3, uncertainty="epistemic")  # 3 x 3 regions
     interaction_values = explainer.explain(pixel_values)
+    decomposition = explainer.explain_decomposition(pixel_values)  # all three, at the cost of one
 
 The explainer recognizes probly representers and converts the inputs (NumPy arrays become tensors on
 the device of the model) and outputs (samples of logits or probabilities) itself. A masker defines

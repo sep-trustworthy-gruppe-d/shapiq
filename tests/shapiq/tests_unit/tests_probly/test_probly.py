@@ -183,3 +183,99 @@ def test_invalid_input() -> None:
         ProblyExplainer(object(), data=np.zeros((2, N_FEATURES)))
     with pytest.raises(ValueError, match="kind"):
         uncertainty(predict_samples(np.ones((1, N_FEATURES))), "unknown")  # type: ignore[arg-type]
+
+
+class CountingModel:
+    """``predict_samples`` that counts the inputs it predicts."""
+
+    def __init__(self) -> None:
+        self.n_predicted = 0
+
+    def __call__(self, batch: np.ndarray) -> np.ndarray:
+        self.n_predicted += len(batch)
+        return predict_samples(batch)
+
+
+def make_explainer(model: CountingModel, **kwargs: object) -> ProblyExplainer:
+    data = np.random.default_rng(1).normal(size=(20, N_FEATURES))
+    return ProblyExplainer(None, data=data, predict_samples=model, **kwargs)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(("index", "max_order"), [("SV", 1), ("k-SII", 2)])
+def test_decomposition_equals_three_explanations(index: str, max_order: int) -> None:
+    """explain_decomposition gives the same values as three explanations, with a third of the calls."""
+    x = np.random.default_rng(2).normal(size=N_FEATURES)
+    model = CountingModel()
+    explainer = make_explainer(model, index=index, max_order=max_order, approximator="exact")
+    ivs = explainer.explain_decomposition(x)
+    assert list(ivs) == ["total", "aleatoric", "epistemic"]
+    assert model.n_predicted == 2**N_FEATURES  # every coalition once
+    np.testing.assert_allclose(
+        ivs["total"].values, ivs["aleatoric"].values + ivs["epistemic"].values, atol=1e-10
+    )
+    for kind, iv in ivs.items():
+        alone = make_explainer(
+            CountingModel(),
+            index=index,
+            max_order=max_order,
+            approximator="exact",
+            uncertainty=kind,
+        ).explain(x)
+        np.testing.assert_allclose(iv.values, alone.values, atol=1e-10)
+        assert iv.baseline_value == pytest.approx(alone.baseline_value)
+
+
+@pytest.mark.parametrize(("index", "max_order"), [("SV", 1), ("k-SII", 2)])
+def test_decomposition_with_an_approximator(index: str, max_order: int) -> None:
+    """Sampling approximators draw the same coalitions for all three: one budget of model calls."""
+    x = np.random.default_rng(2).normal(size=N_FEATURES)
+    model = CountingModel()
+    kwargs = {"index": index, "max_order": max_order, "approximator": "regression"}
+    ivs = make_explainer(model, **kwargs).explain_decomposition(x, budget=10, random_state=7)
+    assert model.n_predicted <= 10 + 2  # the budget once (and the empty and full coalition)
+    for kind, iv in ivs.items():
+        alone = make_explainer(CountingModel(), uncertainty=kind, **kwargs).explain(
+            x, budget=10, random_state=7
+        )
+        np.testing.assert_allclose(iv.values, alone.values, atol=1e-10)
+    if index == "SV":  # a linear approximator: the values add up as well
+        np.testing.assert_allclose(
+            ivs["total"].values, ivs["aleatoric"].values + ivs["epistemic"].values, atol=1e-8
+        )
+
+
+def test_decomposition_keeps_the_chosen_uncertainty() -> None:
+    x = np.random.default_rng(2).normal(size=N_FEATURES)
+    model = CountingModel()
+    explainer = make_explainer(model, uncertainty="aleatoric", approximator="exact")
+    explainer.explain_decomposition(x)
+    assert explainer.imputer.uncertainty == "aleatoric"
+    calls = model.n_predicted
+    expected = make_explainer(CountingModel(), uncertainty="aleatoric", approximator="exact")
+    np.testing.assert_allclose(explainer.explain(x).values, expected.explain(x).values)
+    assert model.n_predicted == 2 * calls  # a new explanation of the input predicts again
+
+
+def test_predictions_are_not_reused_for_another_input() -> None:
+    model = CountingModel()
+    explainer = make_explainer(model, approximator="exact")
+    first = explainer.explain(np.ones(N_FEATURES)).values
+    second = explainer.explain(-np.ones(N_FEATURES)).values
+    assert not np.allclose(first, second)
+    assert model.n_predicted == 2 * 2**N_FEATURES
+
+
+def test_a_coalition_asked_twice_is_predicted_once() -> None:
+    model = CountingModel()
+    explainer = make_explainer(model, approximator="exact")
+    explainer.explain(np.ones(N_FEATURES))
+    imputer = explainer.imputer
+    calls = model.n_predicted
+    coalitions = np.array([[True, False, True, False]] * 3)
+    values = imputer.value_function(coalitions)
+    assert model.n_predicted == calls  # known from the explanation
+    assert len(set(values)) == 1
+    imputer.fit(np.zeros(N_FEATURES))
+    calls = model.n_predicted
+    imputer.value_function(coalitions)
+    assert model.n_predicted == calls + 1  # three requests, one prediction
