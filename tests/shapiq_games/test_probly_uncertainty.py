@@ -31,6 +31,7 @@ ALL_COALITIONS = np.array(list(itertools.product([False, True], repeat=N_PLAYERS
 
 
 # --- 1. The game, tested with a fake member predictor (no torch, no model) ----------------------
+# Diagram (PIPELINE_NOTES.svg): box "ProblyUncertaintyGame" alone; a fake replaces everything below.
 
 N_FAKE_PLAYERS = 3
 FAKE_COALITIONS = np.array(list(itertools.product([False, True], repeat=N_FAKE_PLAYERS)))
@@ -125,6 +126,7 @@ def test_a_predictor_with_the_wrong_shape_is_rejected() -> None:
 
 
 # --- 2. Variant A: the representer predictor, tested with a tiny masked model (no download) -----
+# Diagram: box "RepresenterPredictor" with a real probly representer, on a tiny model.
 
 PATCH_PLAYERS = token_players(4, 2, 2)  # a 4 x 4 patch grid, players are its four quadrants
 
@@ -262,6 +264,7 @@ def test_representer_rejects_coalitions_over_the_wrong_number_of_players() -> No
 
 
 # --- 3. Variant B: the vision transformer predictor, tested with a tiny random ViT --------------
+# Diagram: the housing "ProblyViT (Gehäuse B)" with all three boxes inside, on a tiny ViT.
 
 
 def _tiny_vit(**config):
@@ -393,6 +396,7 @@ def test_the_pretrained_vit_has_a_12_by_12_patch_grid() -> None:
 
 
 # --- 4. Variants A and B give the same game ------------------------------------------------------
+# Diagram: the three boxes built by hand (variant A) against the housing (variant B).
 #
 # Variant A is built here by hand, as its docstring describes: wrap the Hugging Face model such that
 # it returns logits, give it a mask token, insert probly's dropout, and build a representer. The

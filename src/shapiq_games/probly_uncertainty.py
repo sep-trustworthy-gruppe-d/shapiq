@@ -26,7 +26,19 @@ if TYPE_CHECKING:
 
 __all__ = ["MemberPredictor", "ProblyUncertaintyGame", "ProblyViT", "RepresenterPredictor"]
 
+# The building blocks, top to bottom as in the diagram PIPELINE_NOTES.svg in the repository root.
+# A call goes down this chain, the result comes back up:
+#
+#   ExactComputer (shapiq)              asks the game for the value of every coalition
+#   -> ProblyUncertaintyGame            this file, section "The game"
+#   -> ProblyViT, the housing of B      this file, section "Variant B"; variant A has no housing
+#      -> RepresenterPredictor          this file, section "Variant A"
+#      -> probly representer            probly, draws the members
+#      -> ViT with probly's dropout     transformers, built by _mc_dropout_copy below
+
 # --- The game: a coalition's value is the uncertainty of the members' predictions -------------
+# Diagram: box "ProblyUncertaintyGame". Above it: shapiq's ExactComputer. Below it: any
+# MemberPredictor, i.e. ProblyViT (variant B) or RepresenterPredictor (variant A).
 
 
 Uncertainty = Literal["total", "aleatoric", "epistemic"]
@@ -109,10 +121,13 @@ class ProblyUncertaintyGame(Game):
 
     def value_function(self, coalitions: CoalitionMatrix) -> GameValues:
         """Return the uncertainty of the members' predictions for each coalition."""
+        # entry from above: shapiq's Game.__call__, asked by the ExactComputer
         return self._uncertainty_of(as_bool_coalitions(coalitions))
 
     def _uncertainty_of(self, coalitions: CoalitionMatrix) -> GameValues:
         """Ask the predictor for the probabilities and reduce them to one uncertainty each."""
+        # down: coalitions to the member predictor (ProblyViT or RepresenterPredictor);
+        # back up: the members' probabilities
         probabilities = np.asarray(self.predictor(coalitions), dtype=float)
         if probabilities.ndim != 3 or probabilities.shape[0] != coalitions.shape[0]:
             msg = (
@@ -121,6 +136,7 @@ class ProblyUncertaintyGame(Game):
                 f"got {probabilities.shape}."
             )
             raise ValueError(msg)
+        # up to the ExactComputer: one uncertainty per coalition, computed with probly's quantify
         return uncertainty_from_probabilities(probabilities, self.uncertainty)
 
 
@@ -149,6 +165,9 @@ def uncertainty_from_probabilities(
 
 
 # --- Variant A: a member predictor around any probly representer ------------------------------
+# Diagram: box "RepresenterPredictor". Above it: the game (directly in variant A, through the
+# ProblyViT housing in variant B). Below it: box "probly Representer". It translates between the
+# two: players -> patch mask on the way down, torch probabilities -> NumPy on the way up.
 
 
 class _Probabilities(Protocol):
@@ -267,6 +286,7 @@ class RepresenterPredictor:
         if coalitions.shape[1] != self.n_players:
             msg = f"Expected coalitions over {self.n_players} players, got {coalitions.shape[1]}."
             raise ValueError(msg)
+        # down: players -> patch mask, True = hidden
         hidden = ~coalitions[:, self.patch_players]  # (n_coalitions, n_patches)
         batches = [
             self._probabilities(hidden[start : start + self.batch_size])
@@ -282,6 +302,7 @@ class RepresenterPredictor:
         mask = torch.as_tensor(hidden, device=self.inputs.device)
         with torch.random.fork_rng(), torch.no_grad():
             torch.manual_seed(self.seed)
+            # down to box "probly Representer": it runs the model once per member
             sample = self.representer.represent(inputs, **{self.mask_argument: mask})
         distributions = getattr(sample, "tensor", None)
         if not hasattr(distributions, "probabilities"):
@@ -290,10 +311,14 @@ class RepresenterPredictor:
                 'predictor with predictor_type="logit_classifier".'
             )
             raise TypeError(msg)
+        # up: torch probabilities -> NumPy, (n_coalitions, n_members, n_classes)
         return sample.tensor.probabilities.detach().cpu().numpy()
 
 
 # --- Variant B: a Hugging Face vision transformer with Monte Carlo dropout --------------------
+# Diagram: the dashed housing "ProblyViT (Gehäuse B)". It builds the three boxes inside it once
+# (ViT copy with dropout -> probly representer -> RepresenterPredictor) and then only passes
+# calls through. Variant A builds the same three boxes by hand, without the housing.
 
 
 class ProblyViT:
@@ -355,11 +380,14 @@ class ProblyViT:
         if num_samples < 1:
             msg = f"num_samples must be at least one, got {num_samples}."
             raise ValueError(msg)
+        # build the boxes inside the housing, from the bottom up:
+        # box "ViT (Kopie mit Dropout)" -> box "probly Representer"
         self.representer = representer(_mc_dropout_copy(model, p), num_samples=num_samples)
         self.patch_players = token_players(side, grid, grid)
         self.n_players = grid * grid
         id2label = model.config.id2label or {}
         self.categories = [str(id2label[i]) for i in range(len(id2label))]
+        # -> box "RepresenterPredictor", the top box inside the housing
         self._predictor = RepresenterPredictor(
             self.representer, pixel_values, self.patch_players, seed=seed, batch_size=batch_size
         )
@@ -423,11 +451,14 @@ class ProblyViT:
         Returns:
             The probabilities of shape ``(n_coalitions, n_members, n_classes)``.
         """
+        # entry from the game; the housing only passes the call on to the RepresenterPredictor
         return self._predictor(coalitions)
 
 
 def _mc_dropout_copy(model: ViTForImageClassification, p: float) -> torch.nn.Module:
     """Return a copy of ``model`` with probly's dropout that maps pixels and a mask to logits."""
+    # Diagram: box "ViT (Kopie mit Dropout)", the bottom box. The probly representer calls
+    # LogitsViT.forward once per member; the logits go back up to the representer.
     import torch
     from probly import method
 

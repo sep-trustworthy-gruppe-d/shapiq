@@ -58,6 +58,7 @@ def load_cat() -> np.ndarray:
 
 def build_variant_b(image: np.ndarray) -> ProblyViT:
     """Load the model and build everything in one call."""
+    # Diagram (PIPELINE_NOTES.svg): builds the housing "ProblyViT (Gehäuse B)" with its three boxes
     return ProblyViT.from_pretrained(
         image, grid=GRID, p=P, num_samples=NUM_SAMPLES, seed=SEED, batch_size=BATCH_SIZE
     )
@@ -67,7 +68,9 @@ def explain(predictor: ProblyViT) -> dict[str, dict]:
     """Return the Shapley values, v(empty), and v(N) of the game for every uncertainty."""
     results = {}
     for uncertainty in UNCERTAINTIES:
+        # Diagram: box "ProblyUncertaintyGame", on top of the ProblyViT housing
         game = ProblyUncertaintyGame(predictor, N_PLAYERS, uncertainty=uncertainty)
+        # Diagram: box "ExactComputer"; down: the game, up: the Shapley values
         values = ExactComputer(game, N_PLAYERS)(index="SV", order=1)
         grand = float(game(np.ones((1, N_PLAYERS), dtype=bool))[0])  # centered: v(N) - v(empty)
         results[uncertainty] = {
@@ -208,6 +211,7 @@ def save_heatmap(image: np.ndarray, regions: np.ndarray, variants: list[dict], p
 
 def main() -> None:
     """Explain variant B, print the results, and save the two images."""
+    # Diagram: box "explain_cat.py (Start)", the top of the call chain
     image = load_cat()
     variants = [run("B", build_variant_b, image)]
     variant_b = variants[0]["predictor"]
@@ -216,6 +220,7 @@ def main() -> None:
     for variant in variants:
         print_variant(variant)
 
+    # Diagram: box "Ausgabe"; the table is printed above, the two images are written to output/
     OUTPUT.mkdir(exist_ok=True)
     regions = pixel_players(variant_b)
     save_quadrants(image, regions, OUTPUT / "quadrants.png")

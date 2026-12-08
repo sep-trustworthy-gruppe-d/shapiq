@@ -9,37 +9,37 @@
 **[src/shapiq_games/probly_uncertainty.py](src/shapiq_games/probly_uncertainty.py)**
 
 *Spiel:*
-`MemberPredictor` [38](src/shapiq_games/probly_uncertainty.py#L38) ·
-`ProblyUncertaintyGame.__init__` [73](src/shapiq_games/probly_uncertainty.py#L73) ·
-`value_function` [110](src/shapiq_games/probly_uncertainty.py#L110) ·
-`_uncertainty_of` [114](src/shapiq_games/probly_uncertainty.py#L114) ·
-`uncertainty_from_probabilities` [127](src/shapiq_games/probly_uncertainty.py#L127) ·
-`quantify` [147](src/shapiq_games/probly_uncertainty.py#L147)
+`MemberPredictor` [50](src/shapiq_games/probly_uncertainty.py#L50) ·
+`ProblyUncertaintyGame.__init__` [85](src/shapiq_games/probly_uncertainty.py#L85) ·
+`value_function` [122](src/shapiq_games/probly_uncertainty.py#L122) ·
+`_uncertainty_of` [127](src/shapiq_games/probly_uncertainty.py#L127) ·
+`uncertainty_from_probabilities` [143](src/shapiq_games/probly_uncertainty.py#L143) ·
+`quantify` [163](src/shapiq_games/probly_uncertainty.py#L163)
 
 *Variante A:*
-`RepresenterPredictor` [180](src/shapiq_games/probly_uncertainty.py#L180) ·
-`__init__` [209](src/shapiq_games/probly_uncertainty.py#L209) ·
-`__call__` [254](src/shapiq_games/probly_uncertainty.py#L254) ·
-Maske [270](src/shapiq_games/probly_uncertainty.py#L270) ·
-`_probabilities` [277](src/shapiq_games/probly_uncertainty.py#L277) ·
-`represent` [285](src/shapiq_games/probly_uncertainty.py#L285) ·
-`.numpy()` [293](src/shapiq_games/probly_uncertainty.py#L293)
+`RepresenterPredictor` [199](src/shapiq_games/probly_uncertainty.py#L199) ·
+`__init__` [228](src/shapiq_games/probly_uncertainty.py#L228) ·
+`__call__` [273](src/shapiq_games/probly_uncertainty.py#L273) ·
+Maske [290](src/shapiq_games/probly_uncertainty.py#L290) ·
+`_probabilities` [297](src/shapiq_games/probly_uncertainty.py#L297) ·
+`represent` [306](src/shapiq_games/probly_uncertainty.py#L306) ·
+`.numpy()` [315](src/shapiq_games/probly_uncertainty.py#L315)
 
 *Variante B:*
-`ProblyViT.__init__` [321](src/shapiq_games/probly_uncertainty.py#L321) ·
-`representer(…)` [358](src/shapiq_games/probly_uncertainty.py#L358) ·
-`from_pretrained` [368](src/shapiq_games/probly_uncertainty.py#L368) ·
-`__call__` [417](src/shapiq_games/probly_uncertainty.py#L417) ·
-`_mc_dropout_copy` [429](src/shapiq_games/probly_uncertainty.py#L429) ·
-`LogitsViT` [434](src/shapiq_games/probly_uncertainty.py#L434) ·
-`forward` [441](src/shapiq_games/probly_uncertainty.py#L441)
+`ProblyViT.__init__` [346](src/shapiq_games/probly_uncertainty.py#L346) ·
+`representer(…)` [385](src/shapiq_games/probly_uncertainty.py#L385) ·
+`from_pretrained` [396](src/shapiq_games/probly_uncertainty.py#L396) ·
+`__call__` [445](src/shapiq_games/probly_uncertainty.py#L445) ·
+`_mc_dropout_copy` [458](src/shapiq_games/probly_uncertainty.py#L458) ·
+`LogitsViT` [465](src/shapiq_games/probly_uncertainty.py#L465) ·
+`forward` [472](src/shapiq_games/probly_uncertainty.py#L472)
 
 **[examples/probly_uncertainty/explain_cat.py](examples/probly_uncertainty/explain_cat.py)**
 
 `load_cat` [51](examples/probly_uncertainty/explain_cat.py#L51) ·
 `build_variant_b` [59](examples/probly_uncertainty/explain_cat.py#L59) ·
-`explain` [66](examples/probly_uncertainty/explain_cat.py#L66) ·
-`ExactComputer(…)` [71](examples/probly_uncertainty/explain_cat.py#L71)
+`explain` [67](examples/probly_uncertainty/explain_cat.py#L67) ·
+`ExactComputer(…)` [74](examples/probly_uncertainty/explain_cat.py#L74)
 
 **[examples/probly_uncertainty/README.md](examples/probly_uncertainty/README.md)**
 
@@ -90,6 +90,6 @@ Variante A von Hand, Ensemble
 **[tests/shapiq_games/test_probly_uncertainty.py](tests/shapiq_games/test_probly_uncertainty.py)**
 
 1 Spiel [33](tests/shapiq_games/test_probly_uncertainty.py#L33) ·
-2 Variante A [127](tests/shapiq_games/test_probly_uncertainty.py#L127) ·
-3 Variante B [264](tests/shapiq_games/test_probly_uncertainty.py#L264) ·
-4 A = B [395](tests/shapiq_games/test_probly_uncertainty.py#L395) (`_variant_a` [417](tests/shapiq_games/test_probly_uncertainty.py#L417))
+2 Variante A [128](tests/shapiq_games/test_probly_uncertainty.py#L128) ·
+3 Variante B [266](tests/shapiq_games/test_probly_uncertainty.py#L266) ·
+4 A = B [398](tests/shapiq_games/test_probly_uncertainty.py#L398) (`_variant_a` [421](tests/shapiq_games/test_probly_uncertainty.py#L421))
