@@ -1,9 +1,13 @@
-"""Tests for the uncertainty explanations of shapiq.probly (without torch)."""
+"""Tests for the uncertainty explanations of shapiq.probly (a NumPy representer, without torch)."""
 
 from __future__ import annotations
 
 import numpy as np
 import pytest
+
+pytest.importorskip("probly")
+
+from probly.representer import Representer
 
 from shapiq.probly import FeatureMasker, ImageMasker, ProblyExplainer, uncertainty
 
@@ -19,15 +23,26 @@ def predict_samples(batch: np.ndarray) -> np.ndarray:
     return e / e.sum(axis=-1, keepdims=True)
 
 
+class LinearEnsemble(Representer):
+    """A probly representer of the fixed linear ensemble that counts the inputs it predicts."""
+
+    def __init__(self) -> None:
+        super().__init__(predict_samples)
+        self.n_predicted = 0
+
+    def represent(self, batch: np.ndarray) -> np.ndarray:
+        self.n_predicted += len(batch)
+        return predict_samples(batch)
+
+
 @pytest.mark.parametrize("kind", ["total", "aleatoric", "epistemic"])
 @pytest.mark.parametrize(("index", "max_order"), [("SV", 1), ("k-SII", 2)])
 def test_values_add_up_to_uncertainty(kind: str, index: str, max_order: int) -> None:
     """With the exact approximator the values sum to the uncertainty of the whole input."""
     data = np.random.default_rng(1).normal(size=(20, N_FEATURES))
     explainer = ProblyExplainer(
-        None,
+        LinearEnsemble(),
         data=data,
-        predict_samples=predict_samples,
         uncertainty=kind,
         approximator="exact",
         index=index,
@@ -48,9 +63,8 @@ def test_refit_with_other_number_of_players() -> None:
     """fit() resizes the game for a new input and drops the cached values of the last one."""
     image = np.random.default_rng(2).normal(size=(3, 4, 4))
     explainer = ProblyExplainer(
-        None,
+        LinearEnsemble(),
         masker=ImageMasker(patch_size=2),
-        predict_samples=predict_samples,
         approximator="exact",
     )
     assert explainer.explain(image).n_players == 4
@@ -161,51 +175,40 @@ def test_invalid_image_maskers(options, match) -> None:
 def test_explainer_image_options() -> None:
     """grid, patch_size and regions choose an ImageMasker, with the mean of the data as baseline."""
     data = np.random.default_rng(0).normal(size=(5, 3, 4, 4))
-    explainer = ProblyExplainer(None, data, grid=2, predict_samples=predict_samples)
+    explainer = ProblyExplainer(LinearEnsemble(), data, grid=2)
     masker = explainer.imputer.masker
     assert isinstance(masker, ImageMasker)
     assert masker.grid == (2, 2)
     np.testing.assert_allclose(masker.baseline, data.mean(axis=0))
     regions = np.repeat([[0, 1], [2, 2]], 2, axis=0).repeat(2, axis=1)
-    explainer = ProblyExplainer(None, regions=regions, predict_samples=predict_samples)
+    explainer = ProblyExplainer(LinearEnsemble(), regions=regions)
     assert explainer.explain(data[0]).n_players == 3
     with pytest.raises(ValueError, match="exactly one"):
-        ProblyExplainer(None, grid=2, patch_size=2, predict_samples=predict_samples)
+        ProblyExplainer(LinearEnsemble(), grid=2, patch_size=2)
     with pytest.raises(ValueError, match="grid"):
-        ProblyExplainer(None, data, predict_samples=predict_samples)  # images without regions
+        ProblyExplainer(LinearEnsemble(), data)  # images without regions
 
 
 def test_invalid_input() -> None:
     """Missing masker data and unknown measures raise errors."""
     with pytest.raises(ValueError, match="masker"):
-        ProblyExplainer(None, predict_samples=predict_samples)
-    with pytest.raises(TypeError, match="predict_samples"):
-        ProblyExplainer(object(), data=np.zeros((2, N_FEATURES)))
+        ProblyExplainer(LinearEnsemble())
+    with pytest.raises(TypeError, match="probly representer"):
+        ProblyExplainer(predict_samples, data=np.zeros((2, N_FEATURES)))  # a function is none
     with pytest.raises(ValueError, match="kind"):
         uncertainty(predict_samples(np.ones((1, N_FEATURES))), "unknown")  # type: ignore[arg-type]
 
 
-class CountingModel:
-    """``predict_samples`` that counts the inputs it predicts."""
-
-    def __init__(self) -> None:
-        self.n_predicted = 0
-
-    def __call__(self, batch: np.ndarray) -> np.ndarray:
-        self.n_predicted += len(batch)
-        return predict_samples(batch)
-
-
-def make_explainer(model: CountingModel, **kwargs: object) -> ProblyExplainer:
+def make_explainer(model: LinearEnsemble, **kwargs: object) -> ProblyExplainer:
     data = np.random.default_rng(1).normal(size=(20, N_FEATURES))
-    return ProblyExplainer(None, data=data, predict_samples=model, **kwargs)  # type: ignore[arg-type]
+    return ProblyExplainer(model, data=data, **kwargs)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(("index", "max_order"), [("SV", 1), ("k-SII", 2)])
 def test_decomposition_equals_three_explanations(index: str, max_order: int) -> None:
     """explain_decomposition gives the same values as three explanations, with a third of the calls."""
     x = np.random.default_rng(2).normal(size=N_FEATURES)
-    model = CountingModel()
+    model = LinearEnsemble()
     explainer = make_explainer(model, index=index, max_order=max_order, approximator="exact")
     ivs = explainer.explain_decomposition(x)
     assert list(ivs) == ["total", "aleatoric", "epistemic"]
@@ -215,7 +218,7 @@ def test_decomposition_equals_three_explanations(index: str, max_order: int) -> 
     )
     for kind, iv in ivs.items():
         alone = make_explainer(
-            CountingModel(),
+            LinearEnsemble(),
             index=index,
             max_order=max_order,
             approximator="exact",
@@ -229,12 +232,12 @@ def test_decomposition_equals_three_explanations(index: str, max_order: int) -> 
 def test_decomposition_with_an_approximator(index: str, max_order: int) -> None:
     """Sampling approximators draw the same coalitions for all three: one budget of model calls."""
     x = np.random.default_rng(2).normal(size=N_FEATURES)
-    model = CountingModel()
+    model = LinearEnsemble()
     kwargs = {"index": index, "max_order": max_order, "approximator": "regression"}
     ivs = make_explainer(model, **kwargs).explain_decomposition(x, budget=10, random_state=7)
     assert model.n_predicted <= 10 + 2  # the budget once (and the empty and full coalition)
     for kind, iv in ivs.items():
-        alone = make_explainer(CountingModel(), uncertainty=kind, **kwargs).explain(
+        alone = make_explainer(LinearEnsemble(), uncertainty=kind, **kwargs).explain(
             x, budget=10, random_state=7
         )
         np.testing.assert_allclose(iv.values, alone.values, atol=1e-10)
@@ -246,18 +249,18 @@ def test_decomposition_with_an_approximator(index: str, max_order: int) -> None:
 
 def test_decomposition_keeps_the_chosen_uncertainty() -> None:
     x = np.random.default_rng(2).normal(size=N_FEATURES)
-    model = CountingModel()
+    model = LinearEnsemble()
     explainer = make_explainer(model, uncertainty="aleatoric", approximator="exact")
     explainer.explain_decomposition(x)
     assert explainer.imputer.uncertainty == "aleatoric"
     calls = model.n_predicted
-    expected = make_explainer(CountingModel(), uncertainty="aleatoric", approximator="exact")
+    expected = make_explainer(LinearEnsemble(), uncertainty="aleatoric", approximator="exact")
     np.testing.assert_allclose(explainer.explain(x).values, expected.explain(x).values)
     assert model.n_predicted == 2 * calls  # a new explanation of the input predicts again
 
 
 def test_predictions_are_not_reused_for_another_input() -> None:
-    model = CountingModel()
+    model = LinearEnsemble()
     explainer = make_explainer(model, approximator="exact")
     first = explainer.explain(np.ones(N_FEATURES)).values
     second = explainer.explain(-np.ones(N_FEATURES)).values
@@ -266,7 +269,7 @@ def test_predictions_are_not_reused_for_another_input() -> None:
 
 
 def test_a_coalition_asked_twice_is_predicted_once() -> None:
-    model = CountingModel()
+    model = LinearEnsemble()
     explainer = make_explainer(model, approximator="exact")
     explainer.explain(np.ones(N_FEATURES))
     imputer = explainer.imputer

@@ -107,7 +107,7 @@ games = [
     "xgboost",       # the conditional imputer of the local and uncertainty explanation games
 ]
 probly = [
-    # models made uncertainty-aware with probly; the ProblyExplainer itself needs only numpy
+    # models made uncertainty-aware with probly: the ProblyExplainer takes a probly representer
     # probly and torch have no Python 3.15 wheels yet
     "probly; python_version < '3.15'",
     "torch; python_version < '3.15'",

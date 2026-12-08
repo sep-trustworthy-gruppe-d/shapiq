@@ -15,7 +15,7 @@ Task = Literal["classification", "regression"]
 
 _PREDS_NDIM = 3  # (n_samples, n_inputs, n_outputs)
 
-__all__ = ["Task", "UncertaintyKind", "uncertainty"]
+__all__ = ["Task", "UncertaintyKind", "class_probabilities", "uncertainty"]
 
 
 def _entropy(p: np.ndarray) -> np.ndarray:
@@ -38,6 +38,56 @@ def is_probly_representation(preds: Any) -> bool:  # noqa: ANN401
     """Whether ``preds`` is a probly representation, e.g. a Dirichlet distribution or credal set."""
     module = sys.modules.get("probly.representation")
     return module is not None and isinstance(preds, module.Representation)
+
+
+def _distribution_probabilities(representation: Any) -> Any:  # noqa: ANN401
+    """The class probabilities of a probly representation, or ``None``.
+
+    A categorical distribution gives its own, a Dirichlet distribution those of its mean and a
+    credal set those of its barycenter.
+    """
+    for candidate in (
+        lambda: representation,
+        lambda: representation.mean,
+        lambda: representation.barycenter,
+    ):
+        try:
+            return candidate().probabilities
+        except (AttributeError, NotImplementedError, TypeError):
+            continue
+    return None
+
+
+def class_probabilities(
+    preds: Any,  # noqa: ANN401
+    *,
+    from_logits: bool | None = None,
+) -> np.ndarray | None:
+    """Return the mean class probabilities per input, ``(n_inputs, n_classes)``.
+
+    Args:
+        preds: Repeated predictions ``(n_samples, n_inputs, n_classes)`` (probabilities or logits),
+            or a probly representation such as a Dirichlet distribution or a credal set.
+        from_logits: Whether the predictions are logits. ``None`` detects it.
+
+    Returns:
+        The probabilities averaged over the samples, or ``None`` if the representation gives
+        none.
+    """
+    if is_probly_representation(preds):
+        probs = _distribution_probabilities(preds)
+        if probs is None:
+            return None
+        probs = probs.detach().cpu().numpy() if hasattr(probs, "detach") else probs
+        probs = np.asarray(probs, dtype=float)
+        return probs.reshape(-1, probs.shape[-1])
+    preds = preds.detach().cpu().numpy() if hasattr(preds, "detach") else preds
+    preds = np.asarray(preds, dtype=float)
+    if preds.ndim != _PREDS_NDIM:
+        return None
+    if from_logits is None:
+        from_logits = not _are_probabilities(preds)
+    return (_softmax(preds) if from_logits else preds).mean(axis=0)
 
 
 def _probly_uncertainty(representation: Any, kind: str) -> np.ndarray:  # noqa: ANN401

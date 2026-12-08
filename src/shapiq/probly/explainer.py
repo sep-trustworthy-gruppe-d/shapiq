@@ -11,13 +11,14 @@ from shapiq.explainer.base import Explainer
 from shapiq.explainer.configuration import ValidApproximatorTypes, setup_approximator
 from shapiq.game_theory.indices import is_empty_value_the_baseline
 
-from .imputer import ProblyImputer, to_numpy
+from .imputer import ProblyImputer
 from .maskers import FeatureMasker, ImageMasker, Masker
+from .measures import class_probabilities
 from .plot import player_images, resize_regions
-from .representer import is_probly_representer, representer_predict_samples
+from .representer import check_representer
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Mapping, Sequence
 
     from shapiq.approximator.base import Approximator
     from shapiq.explainer.custom_types import ValidApproximationExplainerIndices
@@ -38,11 +39,16 @@ class ProblyExplainer(Explainer):
     value of a coalition is the uncertainty of the model when only these players are present. The
     Shapley values or interactions of this game show which players raise or lower the uncertainty.
 
-    Examples:
-        Any model made uncertainty-aware with probly (as a representer) works directly:
+    The model is a probly representer, built with probly's pipeline: choose a method, then
+    ``probly.representer.representer``. Every kind of representer works: samplers of random models
+    (dropout, dropconnect, Bayesian, ...), ensembles, Laplace approximations, and representers of
+    models that predict a distribution or credal set (evidential, conformal, ...).
 
-        >>> from probly.representer import uncertainty_representer
-        >>> rep = uncertainty_representer(vit, method="dropout", p=0.1, num_samples=8)
+    Examples:
+        >>> from probly.method import dropout, ensemble
+        >>> from probly.representer import representer
+        >>> rep = representer(dropout(vit, p=0.1, shared_mask=True), num_samples=8)  # MC dropout
+        >>> rep = representer(ensemble(vit, num_members=5))  # or an ensemble, ...
         >>> explainer = ProblyExplainer(rep, grid=3, index="k-SII", max_order=2)  # 3 x 3 regions
         >>> interaction_values = explainer.explain(pixel_values)  # (C, H, W)
         >>> explainer.plot(interaction_values, photo)
@@ -65,25 +71,20 @@ class ProblyExplainer(Explainer):
         uncertainty: UncertaintyKind | Callable[[np.ndarray], np.ndarray] = "epistemic",
         task: Task = "classification",
         from_logits: bool | None = None,
-        predict_samples: Callable[[Any], Any] | None = None,
-        n_samples: int = 8,
         approximator: Literal["auto", "exact"] | ValidApproximatorTypes | Approximator = "auto",
         index: ValidApproximationExplainerIndices = "SV",
         max_order: int = 1,
         batch_size: int = 64,
+        seed: int | None = 0,
+        class_names: Sequence[str] | Mapping[int, str] | None = None,
         random_state: int | None = None,
         verbose: bool = False,
     ) -> None:
         """Initialize the explainer.
 
         Args:
-            model: The model. It needs several predictions per input, in one of these ways: a
-                ``probly`` representer (e.g. from ``probly.representer.uncertainty_representer``),
-                which is recognized automatically, a ``predict_samples(batch)`` method returning
-                ``(n_samples, n_inputs, n_outputs)`` (or pass the function as ``predict_samples``),
-                or a stochastic callable such as MC dropout, which is called ``n_samples`` times. A
-                model may also provide a ``masker`` and a ``prepare(x)`` method (raw input ->
-                masker input).
+            model: A ``probly.representer.Representer``, e.g.
+                ``representer(dropout(model, p=0.1, shared_mask=True), num_samples=8)``.
             data: Background data for the baseline of absent players: a table
                 ``(n_samples, n_features)``, or images. Not needed with a masker or for images,
                 whose absent regions are ``0`` (the mean color of normalized inputs) without data.
@@ -99,54 +100,50 @@ class ProblyExplainer(Explainer):
             uncertainty: ``"total"``, ``"aleatoric"``, ``"epistemic"`` or a custom function.
             task: ``"classification"`` or ``"regression"``.
             from_logits: Whether classification outputs are logits. ``None`` detects it.
-            predict_samples: A function mapping a batch to ``(n_samples, n_inputs, n_outputs)``.
-            n_samples: Forward passes per prediction for a stochastic callable.
             approximator: ``"auto"``, ``"exact"``, an approximator name or object, as in
                 :class:`~shapiq.TabularExplainer`.
             index: The interaction index, e.g. ``"SV"``, ``"k-SII"``, ``"FSII"``.
             max_order: The highest interaction order.
             batch_size: Number of coalitions passed to the model at once.
+            seed: The seed of the random draws of the representer (torch) in every call, so that
+                every coalition sees the same random models. Use dropout with
+                ``shared_mask=True`` so that a prediction does not depend on its batch either.
+                ``None`` draws new random models in every call.
+            class_names: The names of the classes, shown with the prediction in the plots, e.g.
+                ``weights.meta["categories"]`` of torchvision. Read from ``config.id2label`` of
+                transformers models if not given; else the class index is shown.
             random_state: The seed of the approximator, i.e. which coalitions it samples. Set it
                 to repeat a run. Not needed for ``approximator="exact"``.
             verbose: Whether to show a progress bar.
 
         Raises:
-            TypeError: If the model gives no way to get several predictions.
+            TypeError: If the model is no probly representer.
             ValueError: If no masker is given and none can be chosen from the data, or more than
                 one of ``grid``, ``patch_size`` and ``regions`` is given.
         """
-        sampler = self._sampler(model, predict_samples, n_samples)
-        super().__init__(sampler, None, None, index=index, max_order=max_order)
+        check_representer(model)
         image = {"grid": grid, "patch_size": patch_size, "regions": regions}
         image = {key: value for key, value in image.items() if value is not None}
-        masker = masker or getattr(model, "masker", None) or self._default_masker(data, image)
-        self._prepare = getattr(model, "prepare", None)
-        self._imputer = ProblyImputer(
-            sampler,
+        masker = masker or self._default_masker(data, image)
+        imputer = ProblyImputer(
+            model,
             masker,
             uncertainty=uncertainty,
             task=task,
             from_logits=from_logits,
             batch_size=batch_size,
+            seed=seed,
             random_state=random_state,
             verbose=verbose,
         )
+        super().__init__(imputer.model, None, None, index=index, max_order=max_order)
+        self._imputer = imputer
         self._approximator_spec = approximator
         self._random_state = random_state
-
-    @staticmethod
-    def _sampler(model: Any, predict_samples: Callable | None, n_samples: int) -> Callable:
-        """Return a function mapping a batch to ``(n_samples, n_inputs, n_outputs)``."""
-        if predict_samples is not None:
-            return predict_samples
-        if is_probly_representer(model):
-            return representer_predict_samples(model)
-        if hasattr(model, "predict_samples"):
-            return model.predict_samples
-        if callable(model):
-            return lambda batch: np.stack([to_numpy(model(batch)) for _ in range(n_samples)])
-        msg = "The model needs a predict_samples method, or must be a stochastic callable."
-        raise TypeError(msg)
+        self._task, self._from_logits = task, from_logits
+        self._class_names = class_names if class_names is not None else _id2label(model)
+        self._prediction: tuple[int, float] | None = None
+        self._predicted = False
 
     @staticmethod
     def _default_masker(data: np.ndarray | None, image: dict[str, Any]) -> Masker:
@@ -168,7 +165,7 @@ class ProblyExplainer(Explainer):
         """Explain the uncertainty of one input.
 
         Args:
-            x: The input, in the form the model's ``prepare`` or the masker expects.
+            x: The input, in the form the masker expects.
             budget: Number of coalitions to evaluate. Defaults to ``min(2**n_players, 2048)``.
                 Ignored for ``approximator="exact"``.
             random_state: The seed of the approximator for this call. Defaults to the one of
@@ -194,7 +191,7 @@ class ProblyExplainer(Explainer):
         :func:`~shapiq.plot.heatmap_plot`.
 
         Args:
-            x: The input, in the form the model's ``prepare`` or the masker expects.
+            x: The input, in the form the masker expects.
             budget: Number of coalitions to evaluate. Defaults to ``min(2**n_players, 2048)``.
                 Ignored for ``approximator="exact"``.
             random_state: The seed of the approximator for this call. Defaults to the one of the
@@ -224,10 +221,9 @@ class ProblyExplainer(Explainer):
         return explanations
 
     def _fit(self, x: Any) -> None:
-        """Prepare the input and set it as the input of the game."""
-        if self._prepare is not None:
-            x = self._prepare(x)
+        """Set the input of the game."""
         self.imputer.fit(x)
+        self._prediction, self._predicted = None, False
 
     def _approximate(self, budget: int | None, random_state: int | None) -> InteractionValues:
         """Explain the uncertainty of the fitted input with the approximator of the explainer."""
@@ -251,6 +247,45 @@ class ProblyExplainer(Explainer):
     def baseline_value(self) -> float:
         """The uncertainty without any player (for the last explained input)."""
         return self.imputer.empty_prediction
+
+    @property
+    def prediction(self) -> tuple[int, float] | None:
+        """The predicted class of the last explained input and its probability.
+
+        The probability is the mean over the predictions of the representer (e.g. the samples of
+        MC dropout or the members of an ensemble), for the whole input. ``None`` for regression
+        or representations without class probabilities.
+        """
+        if not self._predicted:
+            self._predicted = True
+            probs = None
+            if self._task == "classification":
+                imputer = cast("ProblyImputer", self.imputer)
+                probs = class_probabilities(imputer.predict_input(), from_logits=self._from_logits)
+            if probs is not None:
+                index = int(np.argmax(probs[0]))
+                self._prediction = index, float(probs[0, index])
+        return self._prediction
+
+    def class_name(self, index: int) -> str:
+        """The name of a class: from ``class_names``, else its index."""
+        names = self._class_names
+        try:
+            return str(names[index]) if names is not None else f"class {index}"
+        except (IndexError, KeyError):
+            return f"class {index}"
+
+    def prediction_text(self) -> str | None:
+        """The prediction as text, e.g. ``"prediction: tabby cat (p = 87.3%)"``."""
+        if self.prediction is None:
+            return None
+        index, probability = self.prediction
+        return f"prediction: {self.class_name(index)} (p = {probability:.1%})"
+
+    def _title(self, title: str | None) -> str | None:
+        """The title of a plot together with the prediction."""
+        parts = [part for part in (title, self.prediction_text()) if part]
+        return "   |   ".join(parts) or None
 
     def _image_and_regions(self, image: Any) -> tuple[np.ndarray, np.ndarray]:
         """Return the image to draw and the player of each of its pixels."""
@@ -278,6 +313,7 @@ class ProblyExplainer(Explainer):
                 photo; the regions are scaled to it. Defaults to the last explained input,
                 rescaled for display.
             **kwargs: Passed to :func:`shapiq.plot.image.image_plot`, e.g. ``top_k`` or ``title``.
+                The predicted class and its probability are added to the title.
 
         Returns:
             The figure and the two axes of the plot.
@@ -289,10 +325,17 @@ class ProblyExplainer(Explainer):
 
         image, regions = self._image_and_regions(image)
         kwargs.setdefault("value_label", "uncertainty")
+        kwargs["title"] = self._title(kwargs.get("title"))
         return image_plot(interaction_values, image, regions=regions, **kwargs)
 
     def plot_network(
-        self, interaction_values: InteractionValues, image: Any = None, **kwargs: Any
+        self,
+        interaction_values: InteractionValues,
+        image: Any = None,
+        *,
+        title: str | None = None,
+        show: bool = False,
+        **kwargs: Any,
     ) -> Any:
         """Draw the network plot of shapiq with the numbered regions of the image.
 
@@ -302,13 +345,63 @@ class ProblyExplainer(Explainer):
         Args:
             interaction_values: The result of :meth:`explain`.
             image: The image to draw, of any size. Defaults to the last explained input.
+            title: A headline, shown with the prediction.
+            show: Whether to show the plot.
             **kwargs: Passed to :meth:`shapiq.InteractionValues.plot_network`.
 
         Returns:
             The figure and the axis of the plot (or ``None`` if ``show=True``).
         """
+        import matplotlib.pyplot as plt
+
         overview, crops = player_images(*self._image_and_regions(image))
-        kwargs.setdefault("show", False)
-        return interaction_values.plot_network(
-            center_image=overview, feature_image_patches=crops, **kwargs
+        fig, ax = interaction_values.plot_network(
+            center_image=overview, feature_image_patches=crops, show=False, **kwargs
         )
+        headline = self._title(title)
+        if headline:
+            fig.suptitle(headline, x=0.02, ha="left", fontsize=12)
+        if show:
+            plt.show()
+            return None
+        return fig, ax
+
+    def plot_heatmap(
+        self,
+        interaction_values: InteractionValues | Mapping[str, InteractionValues],
+        *,
+        title: str | None = None,
+        **kwargs: Any,
+    ) -> Any:
+        """Draw the heatmap of shapiq, e.g. of :meth:`explain_decomposition`, with the prediction.
+
+        Args:
+            interaction_values: The result of :meth:`explain` or :meth:`explain_decomposition`.
+            title: A headline, shown with the prediction.
+            **kwargs: Passed to :func:`shapiq.plot.heatmap_plot`, e.g. ``sort`` or ``annotate``.
+
+        Returns:
+            The figure and the axes of the plot (or ``None`` if ``show=True``).
+        """
+        from shapiq.plot.heatmap import heatmap_plot
+
+        kwargs.setdefault("value_label", "uncertainty")
+        return heatmap_plot(interaction_values, title=self._title(title), **kwargs)
+
+
+def _id2label(model: Any) -> Mapping[int, str] | None:
+    """The class names of a transformers model inside a probly representer, if it has them.
+
+    The model may be the predictor, a member of an ensemble, the model of a wrapper (e.g. a
+    Laplace approximation) or a submodule of any of them.
+    """
+    predictor = getattr(model, "predictor", None)
+    candidates = list(predictor) if isinstance(predictor, list | tuple) else [predictor]
+    candidates += [getattr(candidate, "model", None) for candidate in candidates]
+    for candidate in candidates:
+        modules = candidate.modules() if hasattr(candidate, "modules") else [candidate]
+        for part in modules:
+            labels = getattr(getattr(part, "config", None), "id2label", None)
+            if labels:
+                return {int(key): str(value) for key, value in labels.items()}
+    return None

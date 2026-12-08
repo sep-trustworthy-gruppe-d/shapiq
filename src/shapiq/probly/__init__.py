@@ -1,19 +1,23 @@
 """Explain the uncertainty of a model with Shapley values and interactions.
 
 The :class:`ProblyExplainer` shows which players (features, image patches, ...) raise or lower the
-uncertainty (total, aleatoric or epistemic) of a model with several predictions per input. Pass any
-model made uncertainty-aware with ``probly`` as a representer, e.g. a vision transformer::
+uncertainty (total, aleatoric or epistemic) of a model. The model is a probly representer, built
+with probly's pipeline: choose a method, then ``probly.representer.representer``::
 
-    from probly.representer import uncertainty_representer
+    from probly.method import dropout
+    from probly.representer import representer
 
-    rep = uncertainty_representer(vit, method="dropout", p=0.1, num_samples=8)
+    rep = representer(dropout(vit, p=0.1, shared_mask=True), num_samples=8)
     explainer = ProblyExplainer(rep, grid=3, uncertainty="epistemic")  # 3 x 3 regions
     interaction_values = explainer.explain(pixel_values)
     decomposition = explainer.explain_decomposition(pixel_values)  # all three, at the cost of one
 
-The explainer recognizes probly representers and converts the inputs (NumPy arrays become tensors on
-the device of the model) and outputs (samples of logits or probabilities) itself. A masker defines
-the players, so tabular data, images and custom data work.
+Every kind of representer works: samplers of random models (dropout, dropconnect, Bayesian, ...),
+ensembles (``representer(ensemble(vit, num_members=5))``), Laplace approximations, and models that
+predict a distribution or credal set (evidential, conformal, ...), which ``probly.quantification``
+decomposes. The explainer converts the inputs (NumPy arrays become tensors on the device of the
+model) and the outputs itself. A masker defines the players, so tabular data, images and custom
+data work.
 
 - :class:`ProblyExplainer` explains the uncertainty of one input with any interaction index.
 - :class:`ProblyImputer` is its game: the uncertainty of the model when only some players are
@@ -23,8 +27,7 @@ the players, so tabular data, images and custom data work.
 - :func:`uncertainty` computes the total, aleatoric and epistemic uncertainty of repeated
   predictions.
 
-The explainer itself needs only ``numpy``; ``probly``, ``torch`` and ``transformers`` come with the
-``probly`` extra: ``pip install 'shapiq[probly]'``.
+``probly`` and ``torch`` come with the ``probly`` extra: ``pip install 'shapiq[probly]'``.
 """
 
 from .explainer import ProblyExplainer

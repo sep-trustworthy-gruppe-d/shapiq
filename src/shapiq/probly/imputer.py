@@ -10,6 +10,7 @@ import numpy as np
 from shapiq.imputer.base import Imputer
 
 from .measures import uncertainty as compute_uncertainty
+from .representer import representer_predict_samples
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -17,19 +18,14 @@ if TYPE_CHECKING:
     from .maskers import Masker
     from .measures import Task, UncertaintyKind
 
-__all__ = ["ProblyImputer", "to_numpy"]
-
-
-def to_numpy(a: Any) -> np.ndarray:
-    """Convert arrays and ``torch`` tensors to a float NumPy array."""
-    return np.asarray(a.detach().cpu().numpy() if hasattr(a, "detach") else a, dtype=float)
+__all__ = ["ProblyImputer"]
 
 
 class ProblyImputer(Imputer):
     """A game whose value is the uncertainty of a model on a partly absent input.
 
-    For a coalition, the masker removes the absent players from the input, the model predicts
-    several times, and the uncertainty of these predictions is the value. The number of players is
+    For a coalition, the masker removes the absent players from the input, the probly representer
+    predicts it, and the uncertainty of this representation is the value. The number of players is
     read from the explained input, so inputs of different size (e.g. graphs) work.
 
     The model predicts every coalition of an input only once: the total, aleatoric and epistemic
@@ -39,7 +35,7 @@ class ProblyImputer(Imputer):
 
     def __init__(
         self,
-        predict_samples: Callable[[Any], Any],
+        model: Any,
         masker: Masker,
         x: Any = None,
         *,
@@ -48,13 +44,15 @@ class ProblyImputer(Imputer):
         from_logits: bool | None = None,
         empty_value: float | None = None,
         batch_size: int = 64,
+        seed: int | None = 0,
         random_state: int | None = None,
         verbose: bool = False,
     ) -> None:
         """Initialize the imputer.
 
         Args:
-            predict_samples: Maps a batch of inputs to predictions ``(n_samples, n_inputs, n_out)``.
+            model: A probly representer, e.g.
+                ``representer(dropout(model, p=0.1, shared_mask=True), num_samples=8)``.
             masker: Defines the players and what an absent player means.
             x: The explained input (can be set later with :meth:`fit`).
             uncertainty: ``"total"``, ``"aleatoric"``, ``"epistemic"`` or a custom function.
@@ -63,18 +61,22 @@ class ProblyImputer(Imputer):
             empty_value: Value of the coalition without players. ``None`` evaluates the model on the
                 fully masked input, or uses ``0`` if the masker cannot produce one.
             batch_size: Number of coalitions passed to the model at once.
+            seed: The seed of the random draws of the representer (torch) in every call, so that
+                every coalition sees the same random models. ``None`` draws new ones every call.
             random_state: Kept for the interface of shapiq's imputers. This imputer draws no random
-                numbers itself; the randomness of the model is set in the model.
+                numbers itself.
             verbose: Whether to show a progress bar.
         """
-        self._predict_samples, self.masker = predict_samples, masker
+        self.representer, self.masker = model, masker
+        # batch -> (n_samples, n_inputs, n_outputs), or a probly representation per batch
+        self._predict_samples = representer_predict_samples(model, seed)
         self.uncertainty, self.task, self.from_logits = uncertainty, task, from_logits
         self.batch_size = batch_size
         self._empty_value = 0.0 if empty_value is None and not masker.empty_ok else empty_value
         self._x: Any = None
         self._known: dict[bytes, dict[object, float]] = {}  # coalition -> uncertainty per kind
         super().__init__(
-            predict_samples,
+            self._predict_samples,
             np.zeros((1, 1)),  # background data of the base class, unused
             None,
             sample_size=1,
@@ -108,6 +110,11 @@ class ProblyImputer(Imputer):
         self.grand_coalition = np.ones(self.n_players, dtype=bool)
         self._reset_values()
         return self
+
+    def predict_input(self) -> Any:
+        """Return the representation of the explained input with all players present."""
+        full = self.masker.mask(self.x, np.ones(self.n_players, dtype=bool))
+        return self._predict_samples(self.masker.collate([full]))
 
     def use_uncertainty(
         self, uncertainty: UncertaintyKind | Callable[[np.ndarray], np.ndarray]
@@ -173,7 +180,7 @@ class ProblyImputer(Imputer):
                     from_logits=self.from_logits,
                 )
                 if len(out) != len(rows):
-                    msg = f"predict_samples returned {len(out)} inputs for a batch of {len(rows)}."
+                    msg = f"The representer returned {len(out)} inputs for a batch of {len(rows)}."
                     raise ValueError(msg)
                 for i, value in zip(rows, out, strict=True):
                     self._known.setdefault(keys[i], {})[kind] = float(value)

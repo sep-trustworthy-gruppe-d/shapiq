@@ -10,12 +10,13 @@ torch = pytest.importorskip("torch")
 transformers = pytest.importorskip("transformers")
 pytest.importorskip("probly")
 
+import probly.method  # noqa: E402
+import probly.transformation  # noqa: E402
+from probly.method import dropout, ensemble  # noqa: E402
 from probly.representer import Representer, representer  # noqa: E402
-from probly.transformation import dropout, ensemble  # noqa: E402
 
 from shapiq.probly import CallableMasker, ProblyExplainer, uncertainty  # noqa: E402
 from shapiq.probly.plot import player_images  # noqa: E402
-from shapiq.probly.representer import is_probly_representer  # noqa: E402
 
 mpl.use("Agg")
 
@@ -50,11 +51,11 @@ def image() -> np.ndarray:
     return np.random.default_rng(0).normal(size=(3, IMAGE_SIZE, IMAGE_SIZE)).astype(np.float32)
 
 
-def test_representers_are_recognized() -> None:
-    rep = representer(ensemble(ViTLogits(), num_members=2))
-    assert is_probly_representer(rep)
-    assert not is_probly_representer(ViTLogits())
-    assert not is_probly_representer(lambda x: x)
+def test_only_representers_are_accepted() -> None:
+    with pytest.raises(TypeError, match="probly representer"):
+        ProblyExplainer(ViTLogits(), grid=GRID)  # a plain model: build its representer first
+    with pytest.raises(TypeError, match="probly representer"):
+        ProblyExplainer(ensemble(ViTLogits(), num_members=2), grid=GRID)  # the method alone
 
 
 def test_ensemble_explanation_adds_up_to_the_uncertainty_of_the_image(image) -> None:
@@ -149,66 +150,6 @@ def test_logits_are_detected() -> None:
     np.testing.assert_allclose(uncertainty(probs, "total"), expected)
 
 
-def _uncertainty_representer():
-    """``probly.representer.uncertainty_representer`` (probly > 0.9.1), else skip."""
-    return pytest.importorskip("probly.representer").__dict__.get("uncertainty_representer") or (
-        pytest.skip("needs probly with uncertainty_representer")
-    )
-
-
-@pytest.mark.parametrize("method", ["dropout", "ensemble"])
-def test_raw_transformers_vit_with_uncertainty_representer(image, method) -> None:
-    """A transformers model works directly: its ModelOutput is unwrapped by probly."""
-    uncertainty_representer = _uncertainty_representer()
-    kwargs = {"p": 0.2} if method == "dropout" else {"num_members": 2}
-    rep = uncertainty_representer(ViTLogits().vit, method=method, num_samples=4, **kwargs)
-    explainer = ProblyExplainer(rep, grid=GRID, uncertainty="total", approximator="exact")
-    first, second = explainer.explain(image), explainer.explain(image)
-    np.testing.assert_allclose(first.values, second.values)  # deterministic
-    full = explainer.imputer(np.ones((1, 9), bool))[0] + explainer.baseline_value
-    assert first.values.sum() == pytest.approx(full, abs=1e-6)
-
-
-def test_own_dropout_of_the_model_does_not_depend_on_the_batch() -> None:
-    """Like VGG16, the model brings dropout layers (here 0.5) that sampling switches on."""
-    uncertainty_representer = _uncertainty_representer()
-    torch.manual_seed(0)
-    cnn = torch.nn.Sequential(
-        torch.nn.Conv2d(3, 4, 3, padding=1),
-        torch.nn.ReLU(),
-        torch.nn.Flatten(),
-        torch.nn.Dropout(0.5),
-        torch.nn.Linear(4 * 8 * 8, N_CLASSES),
-    ).eval()
-    rep = uncertainty_representer(cnn, p=0.1, num_samples=4)
-    explainer = ProblyExplainer(rep, grid=2, uncertainty="epistemic")
-    explainer.explain(np.random.default_rng(1).normal(size=(3, 8, 8)), budget=4)
-    coalitions = np.random.default_rng(2).random((8, 4)) > 0.5
-    explainer.imputer.batch_size = 8
-    together = explainer.imputer.value_function(coalitions)
-    explainer.imputer.batch_size = 1
-    np.testing.assert_allclose(explainer.imputer.value_function(coalitions), together, atol=1e-7)
-
-
-def test_laplace_representer_with_distribution_samples() -> None:
-    uncertainty_representer = _uncertainty_representer()
-    laplace = pytest.importorskip("laplace")
-    import probly.method.laplace  # noqa: F401
-
-    torch.manual_seed(0)
-    model = torch.nn.Sequential(torch.nn.Linear(4, 16), torch.nn.ReLU(), torch.nn.Linear(16, 3))
-    data = torch.utils.data.TensorDataset(torch.randn(32, 4), torch.randint(0, 3, (32,)))
-    la = laplace.Laplace(model, "classification", subset_of_weights="last_layer")
-    la.fit(torch.utils.data.DataLoader(data, batch_size=8))
-    rep = uncertainty_representer(la, method=None, num_samples=6, pred_type="nn")
-    x = np.random.default_rng(0).normal(size=4).astype(np.float32)
-    explainer = ProblyExplainer(rep, data=np.zeros((1, 4)), index="SV", approximator="exact")
-    values = explainer.explain(x).values
-    np.testing.assert_allclose(values, explainer.explain(x).values)
-    full = explainer.imputer(np.ones((1, 4), bool))[0] + explainer.baseline_value
-    assert values.sum() == pytest.approx(full, abs=1e-6)
-
-
 def _small_cnn(*, softmax: bool = False) -> torch.nn.Module:
     torch.manual_seed(0)
     layers = [
@@ -222,35 +163,80 @@ def _small_cnn(*, softmax: bool = False) -> torch.nn.Module:
     return torch.nn.Sequential(*layers, *([torch.nn.Softmax(-1)] if softmax else [])).eval()
 
 
-@pytest.mark.parametrize(
-    ("method", "kwargs"),
-    [
-        ("dirichlet_exp_activation", {}),  # evidential: a Dirichlet distribution per input
-        ("bayesian_ensemble", {"num_members": 2, "predictor_type": "logit_classifier"}),  # a list
-        ("interval_classifier", {"predictor_type": "logit_classifier"}),  # batch normalization
-        ("conformal_total_variation", {}),  # a credal set, calibrated first
-    ],
-)
+def _calibrated(method):
+    """A conformal model, calibrated before its representer is built."""
+    from probly.calibrator import calibrate
+
+    model = method(_small_cnn(softmax=True))
+    data = torch.randn(32, 3, 8, 8), torch.randint(0, N_CLASSES, (32,))
+    return calibrate(model, 0.1, data[1], data[0])
+
+
+# The pipeline of probly: choose a method, then ``representer(model, ...)``. Every kind of
+# representer it returns is explained: a Sampler, an IterableSampler, a DummyRepresenter, ...
+METHODS = {
+    "dropout": (
+        lambda: probly.method.dropout(_small_cnn(), p=0.2, shared_mask=True),
+        {"num_samples": 3},
+    ),
+    "dropconnect": (lambda: probly.method.dropconnect(_small_cnn(), p=0.2), {"num_samples": 3}),
+    "bayesian": (lambda: probly.method.bayesian(_small_cnn()), {"num_samples": 3}),
+    "ensemble": (lambda: probly.method.ensemble(_small_cnn(), num_members=2), {}),
+    "bayesian_ensemble": (
+        lambda: probly.transformation.bayesian_ensemble(
+            _small_cnn(), num_members=2, predictor_type="logit_classifier"
+        ),
+        {},
+    ),
+    "evidential": (lambda: probly.transformation.dirichlet_exp_activation(_small_cnn()), {}),
+    "interval_classifier": (
+        lambda: probly.transformation.interval_classifier(
+            _small_cnn(), predictor_type="logit_classifier"
+        ),
+        {},
+    ),
+    "conformal": (lambda: _calibrated(probly.method.conformal_total_variation), {}),
+}
+
+
+@pytest.mark.parametrize("method", list(METHODS))
 @pytest.mark.parametrize("kind", ["total", "aleatoric", "epistemic"])
-def test_other_probly_methods(method, kwargs, kind) -> None:
-    """Distributions and credal sets are quantified by probly, deterministically."""
-    uncertainty_representer = _uncertainty_representer()
-    import probly.transformation
-
-    if method.startswith("conformal"):
-        from probly.calibrator import calibrate
-
-        model = getattr(probly.transformation, method)(_small_cnn(softmax=True))
-        data = torch.randn(32, 3, 8, 8), torch.randint(0, N_CLASSES, (32,))
-        rep = uncertainty_representer(calibrate(model, 0.1, data[1], data[0]), method=None)
-    else:
-        rep = uncertainty_representer(_small_cnn(), method=method, num_samples=3, **kwargs)
+def test_every_probly_method(method, kind) -> None:
+    """Samples, distributions and credal sets are explained, deterministically (seeded)."""
+    make_model, representer_kwargs = METHODS[method]
+    rep = representer(make_model(), **representer_kwargs)
     x = np.random.default_rng(0).normal(size=(3, 8, 8)).astype(np.float32)
     explainer = ProblyExplainer(rep, grid=2, uncertainty=kind, approximator="exact")
     values = explainer.explain(x).values
     np.testing.assert_allclose(values, explainer.explain(x).values)
     full = explainer.imputer(np.ones((1, 4), bool))[0] + explainer.baseline_value
     assert values.sum() == pytest.approx(full, abs=1e-5)
+
+
+def test_seed_none_draws_new_random_models(image) -> None:
+    rep = representer(probly.method.dropout(ViTLogits(), p=0.5, shared_mask=True), num_samples=4)
+    seeded = ProblyExplainer(rep, grid=GRID, uncertainty="total", approximator="exact")
+    np.testing.assert_allclose(seeded.explain(image).values, seeded.explain(image).values)
+    unseeded = ProblyExplainer(rep, grid=GRID, uncertainty="total", approximator="exact", seed=None)
+    assert not np.allclose(unseeded.explain(image).values, unseeded.explain(image).values)
+
+
+def test_laplace_representer_with_distribution_samples() -> None:
+    laplace = pytest.importorskip("laplace")
+    import probly.method.laplace  # noqa: F401
+
+    torch.manual_seed(0)
+    model = torch.nn.Sequential(torch.nn.Linear(4, 16), torch.nn.ReLU(), torch.nn.Linear(16, 3))
+    data = torch.utils.data.TensorDataset(torch.randn(32, 4), torch.randint(0, 3, (32,)))
+    la = laplace.Laplace(model, "classification", subset_of_weights="last_layer")
+    la.fit(torch.utils.data.DataLoader(data, batch_size=8))
+    rep = representer(la, num_samples=6, pred_type="nn")
+    x = np.random.default_rng(0).normal(size=4).astype(np.float32)
+    explainer = ProblyExplainer(rep, data=np.zeros((1, 4)), index="SV", approximator="exact")
+    values = explainer.explain(x).values
+    np.testing.assert_allclose(values, explainer.explain(x).values)
+    full = explainer.imputer(np.ones((1, 4), bool))[0] + explainer.baseline_value
+    assert values.sum() == pytest.approx(full, abs=1e-6)
 
 
 def test_the_model_keeps_its_training_mode(image) -> None:
@@ -263,3 +249,41 @@ def test_the_model_keeps_its_training_mode(image) -> None:
     explainer = ProblyExplainer(rep, grid=GRID, approximator="exact")
     explainer.explain(image)
     assert all(member.training for member in members)
+
+
+def test_plots_show_the_prediction(image) -> None:
+    """The predicted class and its mean probability are in the titles of all plots."""
+    model = ViTLogits()
+    model.vit.config.id2label = {0: "cat", 1: "dog", 2: "bird"}
+    rep = representer(ensemble(model, num_members=2))
+    explainer = ProblyExplainer(rep, grid=GRID, index="k-SII", max_order=2, approximator="exact")
+    interaction_values = explainer.explain(image)
+    with torch.no_grad():
+        logits = rep(torch.as_tensor(image[None])).samples.numpy()  # (members, 1, classes)
+    probs = (np.exp(logits) / np.exp(logits).sum(-1, keepdims=True)).mean(axis=0)[0]
+    index, probability = explainer.prediction
+    assert index == probs.argmax()
+    assert probability == pytest.approx(probs.max(), abs=1e-6)
+    text = f"prediction: {['cat', 'dog', 'bird'][index]} (p = {probability:.1%})"
+    assert explainer.prediction_text() == text
+
+    fig, _ = explainer.plot(interaction_values, title="mine")
+    assert fig._suptitle.get_text().startswith(f"mine   |   {text}")
+    fig, _ = explainer.plot_network(interaction_values)
+    assert fig._suptitle.get_text() == text
+    fig, _ = explainer.plot_heatmap(explainer.explain_decomposition(image))
+    assert text in fig._suptitle.get_text()
+
+
+def test_class_names_and_other_representations() -> None:
+    """Dirichlet distributions and credal sets give their probabilities; names can be passed."""
+    x = np.random.default_rng(0).normal(size=(3, 8, 8)).astype(np.float32)
+    for method in ("evidential", "conformal", "dropout"):
+        make_model, representer_kwargs = METHODS[method]
+        rep = representer(make_model(), **representer_kwargs)
+        explainer = ProblyExplainer(rep, grid=2, approximator="exact", class_names=["a", "b", "c"])
+        explainer.explain(x)
+        index, probability = explainer.prediction
+        assert 0 <= index < N_CLASSES
+        assert 0 < probability <= 1
+        assert explainer.prediction_text().startswith(f"prediction: {'abc'[index]} (p = ")
