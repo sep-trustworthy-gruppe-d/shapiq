@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="650" height="720" viewBox="0 0 650 720" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#2563eb"/></marker></defs>
+<style>
+.t{font-size:16px;font-weight:600;fill:#111111}
+.f{font-size:12px;fill:#111111;font-family:Consolas,Menlo,monospace}
+.lab{font-size:12.5px;fill:#111111}
+.ft{font-size:15px;font-weight:700;fill:#2563eb}
+.legf{font-size:12px;fill:#111111;font-family:Consolas,Menlo,monospace}
+.ln{stroke:#2563eb;stroke-width:1.8;fill:none;marker-end:url(#a)}
+</style>
+<rect width="650" height="720" rx="12" fill="#ffffff"/>
+<text x="60" y="32" class="legf">pu.py = src/shapiq_games/probly_uncertainty.py</text>
+<text x="60" y="50" class="legf">site-packages/ = .venv/Lib/site-packages/</text>
+<rect x="110" y="80" width="460" height="60" rx="8" fill="#ffffff" stroke="#2563eb" stroke-width="2"/>
+<text x="126" y="105" class="t">ExactComputer</text>
+<text x="126" y="126" class="f">src/shapiq/game_theory/exact.py:119</text>
+<rect x="110" y="200" width="460" height="60" rx="8" fill="#ffffff" stroke="#2563eb" stroke-width="2"/>
+<text x="126" y="225" class="t">ProblyUncertaintyGame</text>
+<text x="126" y="246" class="f">pu.py:54</text>
+<rect x="70" y="298" width="540" height="394" rx="12" fill="none" stroke="#2563eb" stroke-width="2" stroke-dasharray="7 5"/>
+<text x="86" y="324" class="ft">ProblyViT (Gehäuse B)</text>
+<text x="86" y="344" class="f">pu.py:299 · Weg A: ohne Gehäuse, siehe README</text>
+<rect x="110" y="370" width="460" height="60" rx="8" fill="#ffffff" stroke="#2563eb" stroke-width="2"/>
+<text x="126" y="395" class="t">RepresenterPredictor</text>
+<text x="126" y="416" class="f">pu.py:180</text>
+<rect x="110" y="490" width="460" height="60" rx="8" fill="#ffffff" stroke="#2563eb" stroke-width="2"/>
+<text x="126" y="515" class="t">probly Representer</text>
+<text x="126" y="536" class="f">site-packages/probly/representer/</text>
+<rect x="110" y="610" width="460" height="60" rx="8" fill="#ffffff" stroke="#2563eb" stroke-width="2"/>
+<text x="126" y="635" class="t">ViT (Kopie mit Dropout)</text>
+<text x="126" y="656" class="f">site-packages/transformers/models/vit/modeling_vit.py</text>
+<path d="M200,142 L200,198" class="ln"/>
+<path d="M410,198 L410,142" class="ln"/>
+<text x="210" y="174.0" class="lab">Koalitionen</text>
+<text x="420" y="174.0" class="lab">Werte v(S)</text>
+<path d="M200,262 L200,296" class="ln"/>
+<path d="M410,296 L410,262" class="ln"/>
+<text x="210" y="283.0" class="lab">Koalitionen</text>
+<text x="420" y="283.0" class="lab">Wahrscheinlichkeiten</text>
+<path d="M200,432 L200,488" class="ln"/>
+<path d="M410,488 L410,432" class="ln"/>
+<text x="210" y="464.0" class="lab">Bild + Patch-Maske</text>
+<text x="420" y="464.0" class="lab">Wahrscheinlichkeiten</text>
+<path d="M200,552 L200,608" class="ln"/>
+<path d="M410,608 L410,552" class="ln"/>
+<text x="210" y="584.0" class="lab">8 × Bild + Maske</text>
+<text x="420" y="584.0" class="lab">Logits</text>
+</svg>
