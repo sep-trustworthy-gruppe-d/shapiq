@@ -13,7 +13,7 @@ from shapiq.game_theory.indices import is_empty_value_the_baseline
 
 from .imputer import ProblyImputer
 from .maskers import FeatureMasker, ImageMasker, Masker
-from .measures import class_probabilities
+from .measures import UnavailableUncertaintyError, class_probabilities
 from .plot import player_images, resize_regions
 from .representer import check_representer
 
@@ -198,7 +198,8 @@ class ProblyExplainer(Explainer):
                 explainer, else one seed is drawn for all three.
 
         Returns:
-            The interaction values of ``"total"``, ``"aleatoric"`` and ``"epistemic"``.
+            The interaction values of ``"total"``, ``"aleatoric"`` and ``"epistemic"``, of those
+            that probly gives for the method (e.g. only ``"total"`` for DUQ).
 
         Example:
             >>> ivs = explainer.explain_decomposition(x)
@@ -214,8 +215,11 @@ class ProblyExplainer(Explainer):
         try:
             explanations = {}
             for kind in ("total", "aleatoric", "epistemic"):
-                imputer.use_uncertainty(kind)
-                explanations[kind] = self._approximate(budget, random_state)
+                try:
+                    imputer.use_uncertainty(kind)
+                    explanations[kind] = self._approximate(budget, random_state)
+                except UnavailableUncertaintyError:
+                    continue  # e.g. DUQ gives only a total uncertainty
         finally:
             imputer.use_uncertainty(chosen)
         return explanations

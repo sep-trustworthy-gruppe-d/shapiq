@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import warnings
+
 import matplotlib as mpl
 import numpy as np
 import pytest
@@ -15,7 +17,7 @@ import probly.transformation  # noqa: E402
 from probly.method import dropout, ensemble  # noqa: E402
 from probly.representer import Representer, representer  # noqa: E402
 
-from shapiq.probly import CallableMasker, ProblyExplainer, uncertainty  # noqa: E402
+from shapiq.probly import CallableMasker, ProblyExplainer, logits_model, uncertainty  # noqa: E402
 from shapiq.probly.plot import player_images  # noqa: E402
 
 mpl.use("Agg")
@@ -287,3 +289,117 @@ def test_class_names_and_other_representations() -> None:
         assert 0 <= index < N_CLASSES
         assert 0 < probability <= 1
         assert explainer.prediction_text().startswith(f"prediction: {'abc'[index]} (p = ")
+
+
+def _cnn_with_own_dropout() -> torch.nn.Module:
+    """Like VGG16, the model brings dropout layers (here 0.5) that sampling switches on."""
+    torch.manual_seed(0)
+    return torch.nn.Sequential(
+        torch.nn.Conv2d(3, 4, 3, padding=1),
+        torch.nn.ReLU(),
+        torch.nn.Flatten(),
+        torch.nn.Dropout(0.5),
+        torch.nn.Linear(4 * 8 * 8, N_CLASSES),
+    ).eval()
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda m: representer(dropout(m, p=0.1, shared_mask=True), num_samples=4),
+        lambda m: representer(probly.method.dropconnect(m, p=0.1), num_samples=4),
+        lambda m: representer(probly.method.sngp(m), num_samples=4),  # random draws per input
+    ],
+)
+def test_predictions_do_not_depend_on_the_batch(make) -> None:
+    """Own dropout layers share their mask; per-input random draws are predicted one by one."""
+    model = _cnn_with_own_dropout()
+    rep = make(model)
+    explainer = ProblyExplainer(rep, grid=2, uncertainty="total")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        explainer.explain(np.random.default_rng(1).normal(size=(3, 8, 8)), budget=4)
+    coalitions = np.random.default_rng(2).random((8, 4)) > 0.5
+    imputer = explainer.imputer
+    imputer.batch_size = 8
+    together = imputer.value_function(coalitions)
+    imputer.fit(imputer.x)
+    imputer.batch_size = 1
+    np.testing.assert_allclose(imputer.value_function(coalitions), together, atol=1e-6)
+    assert all(
+        type(layer) is torch.nn.Dropout
+        for layer in model.modules()
+        if "Dropout" in type(layer).__name__
+    )
+
+
+def test_random_draws_per_input_are_detected() -> None:
+    rep = representer(probly.method.sngp(_small_cnn()), num_samples=4)
+    explainer = ProblyExplainer(rep, grid=2, approximator="exact")
+    with pytest.warns(UserWarning, match="predicted alone"):
+        explainer.explain(np.random.default_rng(0).normal(size=(3, 8, 8)))
+    rep = representer(dropout(_small_cnn(), p=0.2, shared_mask=True), num_samples=4)
+    explainer = ProblyExplainer(rep, grid=2, approximator="exact")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # no warning: shared masks do not depend on the batch
+        explainer.explain(np.random.default_rng(0).normal(size=(3, 8, 8)))
+
+
+@pytest.mark.parametrize(
+    ("method", "available"),
+    [
+        ("duq", ["total"]),
+        ("ddu", ["aleatoric", "epistemic"]),
+        ("evidential_classification", ["epistemic"]),
+    ],
+)
+def test_methods_with_some_uncertainties(method, available) -> None:
+    """Only the uncertainties that probly gives for the method are explained."""
+    rep = representer(getattr(probly.method, method)(_small_cnn()))
+    x = np.random.default_rng(0).normal(size=(3, 8, 8)).astype(np.float32)
+    explainer = ProblyExplainer(rep, grid=2, approximator="exact", uncertainty=available[0])
+    assert list(explainer.explain_decomposition(x)) == available
+    assert np.isfinite(explainer.explain(x).values).all()
+    # DUQ gives kernel values per class, no probabilities: no prediction in the plots
+    assert (explainer.prediction is None) == (method == "duq")
+    missing = next(kind for kind in ("total", "aleatoric", "epistemic") if kind not in available)
+    with pytest.raises(ValueError, match=f"only '{available[0]}'"):
+        ProblyExplainer(rep, grid=2, approximator="exact", uncertainty=missing).explain(x)
+
+
+@pytest.mark.parametrize("method", ["dirichlet_exp_activation", "conformal"])
+def test_transformers_model_with_methods_that_add_a_layer(image, method) -> None:
+    """logits_model gives the logits of a transformers model to methods that add a layer."""
+    vit = logits_model(ViTLogits().vit)
+    if method == "conformal":
+        from probly.calibrator import calibrate
+
+        model = probly.method.conformal_total_variation(
+            torch.nn.Sequential(vit, torch.nn.Softmax(-1))
+        )
+        data = torch.randn(8, 3, IMAGE_SIZE, IMAGE_SIZE), torch.randint(0, N_CLASSES, (8,))
+        model = calibrate(model, 0.1, data[1], data[0])
+    else:
+        model = probly.transformation.dirichlet_exp_activation(vit)
+    explainer = ProblyExplainer(representer(model), grid=GRID, approximator="exact")
+    assert np.isfinite(explainer.explain(image).values).all()
+    assert explainer.prediction_text().startswith("prediction: LABEL_")
+
+
+def test_errors_of_the_representer_are_explained(image) -> None:
+    rep = representer(probly.transformation.dirichlet_exp_activation(ViTLogits().vit))
+    explainer = ProblyExplainer(rep, grid=GRID)
+    with pytest.raises(RuntimeError, match="logits_model"):
+        explainer.explain(image)
+
+
+def test_network_plot_without_any_effect() -> None:
+    """Identical members: every value is zero, the plots still work."""
+    model = _small_cnn()
+    rep = representer(ensemble(model, num_members=2, reset_params=False))
+    for member in rep.predictor:
+        member.load_state_dict(model.state_dict())
+    explainer = ProblyExplainer(rep, grid=2, uncertainty="epistemic", index="k-SII", max_order=2)
+    interaction_values = explainer.explain(np.random.default_rng(0).normal(size=(3, 8, 8)))
+    assert explainer.plot_network(interaction_values)[0] is not None
+    assert explainer.plot(interaction_values)[0] is not None

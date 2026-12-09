@@ -14,7 +14,7 @@ from .measures import is_probly_representation
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
-__all__ = ["check_representer", "representer_predict_samples", "to_numpy"]
+__all__ = ["check_representer", "logits_model", "representer_predict_samples", "to_numpy"]
 
 _PIPELINE = (
     "Choose a probly method and build its representer, e.g.\n"
@@ -22,6 +22,38 @@ _PIPELINE = (
     "    from probly.representer import representer\n"
     "    rep = representer(dropout(model, p=0.1, shared_mask=True), num_samples=8)"
 )
+
+
+def logits_model(model: Any) -> Any:
+    """Wrap a transformers model so that it returns its logits as a tensor.
+
+    Transformers models return a ``ModelOutput``. probly unwraps it when it predicts, but methods
+    that add a layer after the model (e.g. evidential ``dirichlet_exp_activation`` or conformal
+    prediction) need a tensor. The wrapper uses probly's own ``extract_predictions``.
+
+    Example:
+        >>> vit = logits_model(ViTForImageClassification.from_pretrained(name))
+        >>> rep = representer(dirichlet_exp_activation(vit))
+
+    Args:
+        model: A transformers model, e.g. ``ViTForImageClassification``.
+
+    Returns:
+        A torch module with the model as ``model`` that returns the logits.
+    """
+    import torch
+    from probly.integrations.transformers import extract_predictions
+
+    class _LogitsModel(torch.nn.Module):
+        def __init__(self, model: Any) -> None:
+            super().__init__()
+            self.model = model
+            self.config = getattr(model, "config", None)  # e.g. the class names (id2label)
+
+        def forward(self, *args: Any, **kwargs: Any) -> Any:
+            return extract_predictions(self.model(*args, **kwargs))
+
+    return _LogitsModel(model)
 
 
 def to_numpy(a: Any) -> np.ndarray:
@@ -72,6 +104,57 @@ def _torch_modules(predictor: Any, torch: Any) -> list[Any]:
     return [c for c in candidates if isinstance(c, torch.nn.Module)]
 
 
+def _shared_mask_dropouts(parts: list[Any], torch: Any) -> list[tuple[Any, str, Any, Any]]:
+    """The dropout layers of the model, each with probly's ``SharedMaskDropout`` to replace it.
+
+    Models bring their own dropout layers (e.g. the classifier of VGG16, the hidden dropout of
+    transformers models), which probly switches on while it samples. They draw one mask per input,
+    so a prediction would depend on the other inputs of its batch. During a prediction they are
+    replaced by a dropout with the same ``p`` whose mask is shared by the batch.
+
+    Returns:
+        ``(parent, name, original, replacement)`` for every such layer.
+    """
+    from probly.layers.torch import SharedMaskDropout
+
+    per_input = (
+        torch.nn.Dropout,
+        torch.nn.Dropout1d,
+        torch.nn.Dropout2d,
+        torch.nn.Dropout3d,
+        torch.nn.AlphaDropout,
+        torch.nn.FeatureAlphaDropout,
+    )
+    swaps = []
+    for parent in parts:
+        for name, child in parent.named_children():
+            if type(child) in per_input and child.p > 0:
+                replacement = SharedMaskDropout(p=child.p)
+                replacement.training = False  # probly switches it on while it samples
+                swaps.append((parent, name, child, replacement))
+    return swaps
+
+
+def _representer_error(representer: Any, error: Exception) -> RuntimeError:
+    """Explain an error of the representer: mostly a probly method that does not fit the model."""
+    predictor = type(getattr(representer, "predictor", representer)).__name__
+    msg = (
+        f"The probly representer ({type(representer).__name__} of a {predictor}) failed on the "
+        f"input: {type(error).__name__}: {error}\n"
+    )
+    if "ModelOutput" in str(error) or "ClassifierOutput" in str(error):
+        msg += (
+            "The method gets the output object of a transformers model, not its logits: wrap the "
+            "model first, e.g. dirichlet_exp_activation(logits_model(vit))."
+        )
+    else:
+        msg += (
+            "The chosen probly method may not support this architecture (e.g. a model that reads "
+            "the .weight of a layer the method replaced). Try another method or model."
+        )
+    return RuntimeError(msg)
+
+
 def representer_predict_samples(representer: Any, seed: int | None = 0) -> Callable[[Any], Any]:
     """Return ``predict_samples`` for a probly representer: batch -> ``(n_samples, n_inputs, n_out)``.
 
@@ -83,7 +166,9 @@ def representer_predict_samples(representer: Any, seed: int | None = 0) -> Calla
     For torch models, array batches become tensors on the device of the model (floats in the dtype
     of its weights, integers such as token ids stay integers) and the model runs without gradients
     in evaluation mode, e.g. with fixed batch normalization; probly switches on random layers such
-    as dropout itself while it samples. The modes of the model are restored after every call. A
+    as dropout itself while it samples. The model's own dropout layers then share their mask
+    across the batch (see :func:`_shared_mask_dropouts`), so that a prediction does not depend on
+    the other inputs of its batch. The modes of the model are restored after every call. A
     batch that is a dict (e.g. ``input_ids`` and ``attention_mask``) is passed as keyword arguments.
 
     Args:
@@ -97,6 +182,7 @@ def representer_predict_samples(representer: Any, seed: int | None = 0) -> Calla
         [] if torch is None else _torch_modules(getattr(representer, "predictor", None), torch)
     )
     parts = [part for module in modules for part in module.modules()]
+    shared = _shared_mask_dropouts(parts, torch) if parts else []
     weight = next(modules[0].parameters(), None) if modules else None
     device = weight.device if weight is not None else "cpu"
     dtype = weight.dtype if weight is not None else None
@@ -128,12 +214,20 @@ def representer_predict_samples(representer: Any, seed: int | None = 0) -> Calla
         try:  # evaluation mode only while predicting: the user's model keeps its modes
             for part in parts:
                 part.training = False
+            for parent, name, _, replacement in shared:
+                setattr(parent, name, replacement)
             with no_grad, seeded():
-                if isinstance(batch, dict):
-                    sample = representer(**{key: to_tensor(value) for key, value in batch.items()})
-                else:
-                    sample = representer(to_tensor(batch))
+                try:
+                    if isinstance(batch, dict):
+                        inputs = {key: to_tensor(value) for key, value in batch.items()}
+                        sample = representer(**inputs)
+                    else:
+                        sample = representer(to_tensor(batch))
+                except (AttributeError, TypeError, ValueError, RuntimeError) as error:
+                    raise _representer_error(representer, error) from error
         finally:
+            for parent, name, original, _ in shared:
+                setattr(parent, name, original)
             for part, mode in zip(parts, modes, strict=True):
                 part.training = mode
         return _samples_to_numpy(sample)

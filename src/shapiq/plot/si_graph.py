@@ -291,14 +291,15 @@ def si_graph_plot(
     fig, ax = plt.subplots(figsize=(7, 7))
     if plot_explanation:
         # position now again the hyper-edges onto the normal nodes weight param is weight
-        pos_explain = nx.spring_layout(
-            explanation_graph,
-            weight="weight",
-            seed=random_seed,
-            pos=adjusted_pos,
-            fixed=graph_nodes,
-        )
-        adjusted_pos.update(pos_explain)
+        if explanation_graph.number_of_nodes():  # all values may be zero: nothing to place
+            pos_explain = nx.spring_layout(
+                explanation_graph,
+                weight="weight",
+                seed=random_seed,
+                pos=adjusted_pos,
+                fixed=graph_nodes,
+            )
+            adjusted_pos.update(pos_explain)
         _draw_fancy_hyper_edges(ax, adjusted_pos, explanation_graph, hyper_edges=explanation_edges)
         _draw_explanation_nodes(
             ax,

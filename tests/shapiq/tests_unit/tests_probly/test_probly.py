@@ -201,7 +201,8 @@ def test_invalid_input() -> None:
 
 def make_explainer(model: LinearEnsemble, **kwargs: object) -> ProblyExplainer:
     data = np.random.default_rng(1).normal(size=(20, N_FEATURES))
-    return ProblyExplainer(model, data=data, **kwargs)  # type: ignore[arg-type]
+    # not random: no seed, so the explainer needs no check whether it depends on the batch
+    return ProblyExplainer(model, data=data, seed=None, **kwargs)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(("index", "max_order"), [("SV", 1), ("k-SII", 2)])

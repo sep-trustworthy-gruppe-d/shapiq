@@ -3,13 +3,17 @@
 
 from __future__ import annotations
 
+import warnings
 from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 
 from shapiq.imputer.base import Imputer
 
-from .measures import uncertainty as compute_uncertainty
+from .measures import (
+    UnavailableUncertaintyError,
+    uncertainty as compute_uncertainty,
+)
 from .representer import representer_predict_samples
 
 if TYPE_CHECKING:
@@ -72,6 +76,8 @@ class ProblyImputer(Imputer):
         self._predict_samples = representer_predict_samples(model, seed)
         self.uncertainty, self.task, self.from_logits = uncertainty, task, from_logits
         self.batch_size = batch_size
+        self.seed = seed
+        self._per_input: bool | None = None  # whether a prediction depends on its batch
         self._empty_value = 0.0 if empty_value is None and not masker.empty_ok else empty_value
         self._x: Any = None
         self._known: dict[bytes, dict[object, float]] = {}  # coalition -> uncertainty per kind
@@ -139,7 +145,11 @@ class ProblyImputer(Imputer):
         """Compute the value of the empty coalition and drop the values derived from the old one."""
         self._empty_coalition_value_property = self._grand_coalition_value_property = None
         self.game_values = {}
-        self.empty_prediction = float(self.value_function(np.zeros((1, self.n_players), bool))[0])
+        try:
+            empty = self.value_function(np.zeros((1, self.n_players), bool))[0]
+        except UnavailableUncertaintyError:  # raised again where this uncertainty is needed
+            empty = np.nan
+        self.empty_prediction = float(empty)
         self.normalization_value = self.empty_prediction
 
     def _kinds(self) -> tuple[object, ...]:
@@ -147,6 +157,56 @@ class ProblyImputer(Imputer):
         if callable(self.uncertainty):
             return (self.uncertainty,)
         return ("total", "aleatoric", "epistemic")
+
+    def _uncertainties(self, batch: Any, n_inputs: int) -> dict[object, np.ndarray]:
+        """Predict a batch once and return every measure of :meth:`_kinds` that probly gives."""
+        predictions = self._predict_samples(batch)
+        uncertainties = {}
+        for kind in self._kinds():
+            try:
+                out = compute_uncertainty(
+                    predictions,
+                    cast("UncertaintyKind | Callable[[np.ndarray], np.ndarray]", kind),
+                    self.task,
+                    from_logits=self.from_logits,
+                )
+            except UnavailableUncertaintyError:
+                if kind == self.uncertainty:
+                    raise
+                continue  # probly gives this kind not for the method: keep the others
+            if len(out) != n_inputs:
+                msg = f"The representer returned {len(out)} inputs for a batch of {n_inputs}."
+                raise ValueError(msg)
+            uncertainties[kind] = out
+        return uncertainties
+
+    def _depends_on_batch(self) -> bool:
+        """Whether a prediction depends on the other inputs of its batch; checked once.
+
+        Some methods draw random numbers per input, e.g. SNGP or a Laplace approximation with
+        ``pred_type="glm"``: then the same input gets other random draws at another place in the
+        batch. With a seed, every call draws the same numbers, so such representers are called
+        with one coalition at a time, which keeps the game exact but is slower. Checked with the
+        explained input twice in one batch and alone.
+        """
+        if self._per_input is None:
+            self._per_input = False
+            if self.seed is not None and self.batch_size > 1:
+                full = self.masker.mask(self.x, np.ones(self.n_players, dtype=bool))
+                together = self._uncertainties(self.masker.collate([full, full]), 2)
+                alone = self._uncertainties(self.masker.collate([full]), 1)
+                self._per_input = not all(
+                    np.allclose(values, alone[kind][0], rtol=1e-3, atol=1e-5)
+                    for kind, values in together.items()
+                )
+            if self._per_input:
+                warnings.warn(
+                    "The predictions of this representer depend on the other inputs of their "
+                    "batch (e.g. random draws per input, as in SNGP). Every coalition is "
+                    "predicted alone, which keeps the explanation exact but is slower.",
+                    stacklevel=4,
+                )
+        return self._per_input
 
     def value_function(self, coalitions: np.ndarray) -> np.ndarray:
         """Return the uncertainty of the model for each coalition (``(n_coalitions, n_players)``).
@@ -168,20 +228,11 @@ class ProblyImputer(Imputer):
         for i in todo:
             first.setdefault(keys[i], i)
         new = list(first.values())
-        for start in range(0, len(new), self.batch_size):
-            rows = new[start : start + self.batch_size]
+        step = 1 if new and self._depends_on_batch() else self.batch_size
+        for start in range(0, len(new), step):
+            rows = new[start : start + step]
             batch = self.masker.collate([self.masker.mask(self.x, coalitions[i]) for i in rows])
-            predictions = self._predict_samples(batch)
-            for kind in self._kinds():
-                out = compute_uncertainty(
-                    predictions,
-                    cast("UncertaintyKind | Callable[[np.ndarray], np.ndarray]", kind),
-                    self.task,
-                    from_logits=self.from_logits,
-                )
-                if len(out) != len(rows):
-                    msg = f"The representer returned {len(out)} inputs for a batch of {len(rows)}."
-                    raise ValueError(msg)
+            for kind, out in self._uncertainties(batch, len(rows)).items():
                 for i, value in zip(rows, out, strict=True):
                     self._known.setdefault(keys[i], {})[kind] = float(value)
         for i in todo:

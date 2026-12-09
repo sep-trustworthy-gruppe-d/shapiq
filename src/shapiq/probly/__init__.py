@@ -34,6 +34,7 @@ from .explainer import ProblyExplainer
 from .imputer import ProblyImputer
 from .maskers import CallableMasker, FeatureMasker, ImageMasker, Masker
 from .measures import uncertainty
+from .representer import logits_model
 
 __all__ = [
     "CallableMasker",
@@ -42,5 +43,6 @@ __all__ = [
     "Masker",
     "ProblyExplainer",
     "ProblyImputer",
+    "logits_model",
     "uncertainty",
 ]

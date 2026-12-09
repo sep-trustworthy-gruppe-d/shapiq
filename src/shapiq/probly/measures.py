@@ -15,7 +15,22 @@ Task = Literal["classification", "regression"]
 
 _PREDS_NDIM = 3  # (n_samples, n_inputs, n_outputs)
 
-__all__ = ["Task", "UncertaintyKind", "class_probabilities", "uncertainty"]
+__all__ = [
+    "Task",
+    "UnavailableUncertaintyError",
+    "UncertaintyKind",
+    "class_probabilities",
+    "uncertainty",
+]
+
+_KINDS = ("total", "aleatoric", "epistemic")
+
+
+class UnavailableUncertaintyError(ValueError):
+    """probly gives this kind of uncertainty not for the representation of the method.
+
+    E.g. DUQ gives only a total uncertainty, DDU an aleatoric and an epistemic one.
+    """
 
 
 def _entropy(p: np.ndarray) -> np.ndarray:
@@ -43,13 +58,14 @@ def is_probly_representation(preds: Any) -> bool:  # noqa: ANN401
 def _distribution_probabilities(representation: Any) -> Any:  # noqa: ANN401
     """The class probabilities of a probly representation, or ``None``.
 
-    A categorical distribution gives its own, a Dirichlet distribution those of its mean and a
-    credal set those of its barycenter.
+    A categorical distribution gives its own, a Dirichlet distribution those of its mean, a
+    credal set those of its barycenter and DDU those of its softmax.
     """
     for candidate in (
         lambda: representation,
         lambda: representation.mean,
         lambda: representation.barycenter,
+        lambda: representation.softmax,  # e.g. DDU
     ):
         try:
             return candidate().probabilities
@@ -100,7 +116,8 @@ def _probly_uncertainty(representation: Any, kind: str) -> np.ndarray:  # noqa: 
 
     torch = sys.modules.get("torch")
     if torch is None:
-        value = getattr(quantify(representation), kind, None)
+        decomposition = quantify(representation)
+        value = getattr(decomposition, kind, None)
     else:
         device = getattr(representation, "device", None)
         devices = [device] if device is not None and device.type != "cpu" else []
@@ -108,12 +125,16 @@ def _probly_uncertainty(representation: Any, kind: str) -> np.ndarray:  # noqa: 
             devices=devices, device_type=devices[0].type if devices else "cuda"
         ):
             torch.manual_seed(0)
-            value = getattr(
-                quantify(representation), kind, None
-            )  # computed lazily: inside the seed
+            decomposition = quantify(representation)
+            value = getattr(decomposition, kind, None)  # computed lazily: inside the seed
     if value is None:
-        msg = f"probly gives no {kind!r} uncertainty for a {type(representation).__name__}."
-        raise ValueError(msg)
+        available = [name for name in _KINDS if hasattr(decomposition, name)]
+        msg = (
+            f"probly gives no {kind!r} uncertainty for a {type(representation).__name__}, only "
+            f"{', '.join(map(repr, available)) or 'none of total, aleatoric and epistemic'}. "
+            "Choose one of these with uncertainty=..."
+        )
+        raise UnavailableUncertaintyError(msg)
     value = value.detach().cpu().numpy() if hasattr(value, "detach") else value
     return np.asarray(value, dtype=float).reshape(-1)
 
