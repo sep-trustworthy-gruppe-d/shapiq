@@ -9,41 +9,42 @@
 **[src/shapiq_games/probly_uncertainty.py](src/shapiq_games/probly_uncertainty.py)**
 
 *Spiel:*
-`MemberPredictor` [50](src/shapiq_games/probly_uncertainty.py#L50) ·
-`ProblyUncertaintyGame.__init__` [85](src/shapiq_games/probly_uncertainty.py#L85) ·
-`value_function` [122](src/shapiq_games/probly_uncertainty.py#L122) ·
-`_uncertainty_of` [127](src/shapiq_games/probly_uncertainty.py#L127) ·
-`uncertainty_from_probabilities` [143](src/shapiq_games/probly_uncertainty.py#L143) ·
-`quantify` [163](src/shapiq_games/probly_uncertainty.py#L163)
+`MemberPredictor` [48](src/shapiq_games/probly_uncertainty.py#L48) ·
+`ProblyUncertaintyGame.__init__` [83](src/shapiq_games/probly_uncertainty.py#L83) ·
+`value_function` [120](src/shapiq_games/probly_uncertainty.py#L120) ·
+`_uncertainty_of` [125](src/shapiq_games/probly_uncertainty.py#L125) ·
+`uncertainty_from_probabilities` [141](src/shapiq_games/probly_uncertainty.py#L141) ·
+`quantify` [161](src/shapiq_games/probly_uncertainty.py#L161)
 
-*Variante A:*
-`RepresenterPredictor` [199](src/shapiq_games/probly_uncertainty.py#L199) ·
-`__init__` [228](src/shapiq_games/probly_uncertainty.py#L228) ·
-`__call__` [273](src/shapiq_games/probly_uncertainty.py#L273) ·
-Maske [290](src/shapiq_games/probly_uncertainty.py#L290) ·
-`_probabilities` [297](src/shapiq_games/probly_uncertainty.py#L297) ·
-`represent` [306](src/shapiq_games/probly_uncertainty.py#L306) ·
-`.numpy()` [315](src/shapiq_games/probly_uncertainty.py#L315)
+*RepresenterPredictor:*
+`RepresenterPredictor` [197](src/shapiq_games/probly_uncertainty.py#L197) ·
+`__init__` [236](src/shapiq_games/probly_uncertainty.py#L236) ·
+Dropout-Check [274](src/shapiq_games/probly_uncertainty.py#L274) ·
+`__call__` [283](src/shapiq_games/probly_uncertainty.py#L283) ·
+Maske [300](src/shapiq_games/probly_uncertainty.py#L300) ·
+`_probabilities` [307](src/shapiq_games/probly_uncertainty.py#L307) ·
+`represent` [316](src/shapiq_games/probly_uncertainty.py#L316) ·
+`.numpy()` [325](src/shapiq_games/probly_uncertainty.py#L325)
 
-*Variante B:*
-`ProblyViT.__init__` [346](src/shapiq_games/probly_uncertainty.py#L346) ·
-`representer(…)` [385](src/shapiq_games/probly_uncertainty.py#L385) ·
-`from_pretrained` [396](src/shapiq_games/probly_uncertainty.py#L396) ·
-`__call__` [445](src/shapiq_games/probly_uncertainty.py#L445) ·
-`_mc_dropout_copy` [458](src/shapiq_games/probly_uncertainty.py#L458) ·
-`LogitsViT` [465](src/shapiq_games/probly_uncertainty.py#L465) ·
-`forward` [472](src/shapiq_games/probly_uncertainty.py#L472)
+*Dropout-Check und Helfer:*
+`_reject_per_input_dropout` [328](src/shapiq_games/probly_uncertainty.py#L328) ·
+`vit_for_probly` [365](src/shapiq_games/probly_uncertainty.py#L365) ·
+`LogitsViT` [392](src/shapiq_games/probly_uncertainty.py#L392) ·
+`forward` [399](src/shapiq_games/probly_uncertainty.py#L399)
 
 **[examples/probly_uncertainty/explain_cat.py](examples/probly_uncertainty/explain_cat.py)**
 
-`load_cat` [51](examples/probly_uncertainty/explain_cat.py#L51) ·
-`build_variant_b` [59](examples/probly_uncertainty/explain_cat.py#L59) ·
-`explain` [67](examples/probly_uncertainty/explain_cat.py#L67) ·
-`ExactComputer(…)` [74](examples/probly_uncertainty/explain_cat.py#L74)
+`load_cat` [62](examples/probly_uncertainty/explain_cat.py#L62) ·
+`build_predictor` [70](examples/probly_uncertainty/explain_cat.py#L70) ·
+`vit_for_probly(model)` [79](examples/probly_uncertainty/explain_cat.py#L79) ·
+`method.dropout` [81](examples/probly_uncertainty/explain_cat.py#L81) ·
+`representer(…)` [82](examples/probly_uncertainty/explain_cat.py#L82) ·
+`explain` [90](examples/probly_uncertainty/explain_cat.py#L90) ·
+`ExactComputer(…)` [97](examples/probly_uncertainty/explain_cat.py#L97)
 
 **[examples/probly_uncertainty/README.md](examples/probly_uncertainty/README.md)**
 
-Variante A von Hand, Ensemble
+Members bauen, von Hand oder mit `vit_for_probly`, Ensemble
 
 **[src/shapiq/game.py](src/shapiq/game.py)**
 
@@ -68,17 +69,17 @@ Variante A von Hand, Ensemble
 
 ## Wie vernetzt
 
-**Aufbau, Weg B:**
-`build_variant_b` → `ProblyViT.from_pretrained` → `ProblyViT.__init__` → `_mc_dropout_copy` → `representer(…)` → `token_players` → `RepresenterPredictor.__init__`
+**Aufbau (der User baut den Representer):**
+`build_predictor` → `vit_for_probly` → `method.dropout(…, shared_mask=True)` → `representer(…)` → `token_players` → `RepresenterPredictor.__init__` → `_reject_per_input_dropout`
 
-**Aufbau, Weg A** (README, Test `_variant_a`):
-`Logits` → `method.dropout` → `representer(…)` → `token_players` → `RepresenterPredictor.__init__`
+**Aufbau von Hand** (README, Test `_by_hand`):
+`Logits` + Mask-Token → `method.dropout` → `representer(…)` → `token_players` → `RepresenterPredictor.__init__`
 
 **Spiel:**
-`explain` → `ProblyUncertaintyGame.__init__` → `MemberPredictor` (= `ProblyViT` oder `RepresenterPredictor`)
+`explain` → `ProblyUncertaintyGame.__init__` → `MemberPredictor` (= `RepresenterPredictor`)
 
 **Hin:**
-`ExactComputer` → `Game.__call__` → `value_function` → `_uncertainty_of` → `ProblyViT.__call__` (nur B) → `RepresenterPredictor.__call__` → `_probabilities` → `represent` → sampler → `LogitsViT.forward` (A: `Logits.forward`) → `ViTForImageClassification`
+`ExactComputer` → `Game.__call__` → `value_function` → `_uncertainty_of` → `RepresenterPredictor.__call__` → `_probabilities` → `represent` → sampler → `LogitsViT.forward` (von Hand: `Logits.forward`) → `ViTForImageClassification`
 
 **Zurück:**
 `logit_classifier` → `.numpy()` → `uncertainty_from_probabilities` → `quantify` → `values - normalization_value` → `ExactComputer`
@@ -90,6 +91,6 @@ Variante A von Hand, Ensemble
 **[tests/shapiq_games/test_probly_uncertainty.py](tests/shapiq_games/test_probly_uncertainty.py)**
 
 1 Spiel [33](tests/shapiq_games/test_probly_uncertainty.py#L33) ·
-2 Variante A [128](tests/shapiq_games/test_probly_uncertainty.py#L128) ·
-3 Variante B [266](tests/shapiq_games/test_probly_uncertainty.py#L266) ·
-4 A = B [398](tests/shapiq_games/test_probly_uncertainty.py#L398) (`_variant_a` [421](tests/shapiq_games/test_probly_uncertainty.py#L421))
+2 RepresenterPredictor und Dropout-Check [128](tests/shapiq_games/test_probly_uncertainty.py#L128) ·
+3 `vit_for_probly` [340](tests/shapiq_games/test_probly_uncertainty.py#L340) ·
+4 von Hand = Helfer [473](tests/shapiq_games/test_probly_uncertainty.py#L473) (`_by_hand` [492](tests/shapiq_games/test_probly_uncertainty.py#L492))

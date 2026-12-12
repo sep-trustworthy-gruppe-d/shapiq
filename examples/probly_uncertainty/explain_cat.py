@@ -1,10 +1,10 @@
 """Explain the uncertainty of a vision transformer with Monte Carlo dropout on a photo of a cat.
 
-:class:`ProblyViT` (variant B) builds the members around a Hugging Face vision transformer in one
-call. The script explains their total (TU), aleatoric (AU), and epistemic (EU) uncertainty with
-the exact Shapley values of four players: the quadrants of the image. How to build the same
-members by hand with :class:`RepresenterPredictor` (variant A) is shown in the README next to
-this file.
+The script builds the members as a user of the game does: :func:`vit_for_probly` prepares a copy
+of a Hugging Face vision transformer, probly inserts shared-mask dropout and builds the
+representer, and :class:`RepresenterPredictor` hides the patches of absent players. It explains
+the members' total (TU), aleatoric (AU), and epistemic (EU) uncertainty with the exact Shapley
+values of four players: the quadrants of the image.
 
 The script prints the Shapley values, checks efficiency and phi_TU = phi_AU + phi_EU, times the
 run, and saves two images to ``output/`` next to this file: the crop with its quadrants, and a
@@ -24,10 +24,18 @@ from typing import TYPE_CHECKING
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.colors import LinearSegmentedColormap, TwoSlopeNorm
+from probly import method
+from probly.representer import representer
 from skimage import data
+from transformers import ViTForImageClassification, ViTImageProcessor
 
 from shapiq import ExactComputer
-from shapiq_games.probly_uncertainty import ProblyUncertaintyGame, ProblyViT
+from shapiq_games.probly_uncertainty import (
+    ProblyUncertaintyGame,
+    RepresenterPredictor,
+    vit_for_probly,
+)
+from shapiq_games.vision._regions import token_players
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -36,8 +44,11 @@ P = 0.1  # dropout probability, as in the group's notebook
 NUM_SAMPLES = 8  # members, as in the group's notebook
 SEED = 0
 BATCH_SIZE = 16
+MODEL_ID = "google/vit-base-patch32-384"  # 384 x 384 pixels in 32 x 32 patches
+PATCH_SIDE = 12  # a 12 x 12 patch grid
 GRID = 2  # 2 x 2 players: the quadrants
 N_PLAYERS = GRID * GRID
+PATCH_PLAYERS = token_players(PATCH_SIDE, GRID, GRID)  # the player of every patch, (12, 12)
 CROP = 300  # side of the square crop from the middle of the 300 x 451 photo
 
 QUADRANTS = ("top left", "top right", "bottom left", "bottom right")  # players 0 to 3
@@ -56,19 +67,31 @@ def load_cat() -> np.ndarray:
     return image[top : top + CROP, left : left + CROP]
 
 
-def build_variant_b(image: np.ndarray) -> ProblyViT:
-    """Load the model and build everything in one call."""
-    # Diagram (PIPELINE_NOTES.svg): builds the housing "ProblyViT (Gehäuse B)" with its three boxes
-    return ProblyViT.from_pretrained(
-        image, grid=GRID, p=P, num_samples=NUM_SAMPLES, seed=SEED, batch_size=BATCH_SIZE
+def build_predictor(image: np.ndarray) -> tuple[RepresenterPredictor, list[str]]:
+    """Load the model, build the members with probly, and return the predictor and class names."""
+    processor = ViTImageProcessor.from_pretrained(MODEL_ID)
+    model = ViTForImageClassification.from_pretrained(MODEL_ID).eval()
+    pixel_values = processor(images=[image], return_tensors="pt")["pixel_values"]
+    categories = [str(model.config.id2label[i]) for i in range(len(model.config.id2label))]
+
+    # Diagram (PIPELINE_NOTES.svg): the user builds the boxes from the bottom up.
+    # box "ViT (Kopie)": logits as a tensor, a zero mask token, no dropout of its own
+    prepared = vit_for_probly(model)
+    # box "probly Representer": shared-mask dropout before every linear layer, NUM_SAMPLES members
+    pred = method.dropout(prepared, p=P, predictor_type="logit_classifier", shared_mask=True)
+    members = representer(pred, num_samples=NUM_SAMPLES)
+    # box "RepresenterPredictor": players -> patch mask, fixed seed
+    predictor = RepresenterPredictor(
+        members, pixel_values, PATCH_PLAYERS, seed=SEED, batch_size=BATCH_SIZE
     )
+    return predictor, categories
 
 
-def explain(predictor: ProblyViT) -> dict[str, dict]:
+def explain(predictor: RepresenterPredictor) -> dict[str, dict]:
     """Return the Shapley values, v(empty), and v(N) of the game for every uncertainty."""
     results = {}
     for uncertainty in UNCERTAINTIES:
-        # Diagram: box "ProblyUncertaintyGame", on top of the ProblyViT housing
+        # Diagram: box "ProblyUncertaintyGame", on top of the RepresenterPredictor
         game = ProblyUncertaintyGame(predictor, N_PLAYERS, uncertainty=uncertainty)
         # Diagram: box "ExactComputer"; down: the game, up: the Shapley values
         values = ExactComputer(game, N_PLAYERS)(index="SV", order=1)
@@ -83,18 +106,19 @@ def explain(predictor: ProblyViT) -> dict[str, dict]:
 
 def run(
     name: str,
-    build: Callable[[np.ndarray], ProblyViT],
+    build: Callable[[np.ndarray], tuple[RepresenterPredictor, list[str]]],
     image: np.ndarray,
 ) -> dict:
-    """Build a variant and explain it, timing both steps."""
+    """Build the predictor and explain it, timing both steps."""
     start = time.perf_counter()
-    predictor = build(image)
+    predictor, categories = build(image)
     built = time.perf_counter()
     results = explain(predictor)
     done = time.perf_counter()
     return {
         "name": name,
         "predictor": predictor,
+        "categories": categories,
         "results": results,
         "setup": built - start,
         "explain": done - built,
@@ -104,7 +128,7 @@ def run(
 def print_variant(variant: dict) -> None:
     """Print the table of Shapley values and the two checks of one variant."""
     results = variant["results"]
-    print(f"\nVariant {variant['name']}")
+    print(f"\n{variant['name']}")
     print(f"  setup (load model, build members): {variant['setup']:6.2f} s")
     print(f"  Shapley values (3 games, exact):    {variant['explain']:6.2f} s")
     header = "".join(f"{'phi_' + short:>10}" for short in UNCERTAINTIES.values())
@@ -132,19 +156,18 @@ def print_variant(variant: dict) -> None:
     print(f"    additivity, max |phi_TU - (phi_AU + phi_EU)|:  {additivity:.2e}")
 
 
-def print_prediction(predictor: ProblyViT) -> None:
+def print_prediction(predictor: RepresenterPredictor, categories: list[str]) -> None:
     """Print the top classes of the whole crop, averaged over the members."""
     probabilities = predictor(np.ones((1, N_PLAYERS), dtype=bool))[0].mean(axis=0)
     print(f"Prediction of the whole crop (mean over {NUM_SAMPLES} members):")
     for index in np.argsort(probabilities)[::-1][:3]:
-        print(f"  {probabilities[index]:.3f}  {predictor.categories[index]}")
+        print(f"  {probabilities[index]:.3f}  {categories[index]}")
 
 
-def pixel_players(predictor: ProblyViT) -> np.ndarray:
+def pixel_players() -> np.ndarray:
     """Return the player of every pixel of the crop, from the player of every patch."""
-    side = predictor.patch_players.shape[0]
-    patch = np.arange(CROP) * side // CROP  # the patch row (and column) of every pixel
-    return predictor.patch_players[np.ix_(patch, patch)]
+    patch = np.arange(CROP) * PATCH_SIDE // CROP  # the patch row (and column) of every pixel
+    return PATCH_PLAYERS[np.ix_(patch, patch)]
 
 
 def save_quadrants(image: np.ndarray, regions: np.ndarray, path: Path) -> None:
@@ -201,28 +224,27 @@ def save_heatmap(image: np.ndarray, regions: np.ndarray, variants: list[dict], p
             if row == 0:
                 ax.set_title(f"phi_{short} ({uncertainty})")
             if col == 0:
-                ax.set_ylabel(f"Variant {variant['name']}")
+                ax.set_ylabel(variant["name"])
     colorbar = fig.colorbar(image_layer, ax=axes, shrink=0.8)
     colorbar.set_label("Shapley value in nats (red raises, blue lowers the uncertainty)")
     fig.suptitle(f"MC dropout on the cat: p = {P}, {NUM_SAMPLES} members, seed {SEED}")
-    fig.savefig(path, dpi=150)
+    fig.savefig(path, dpi=150, bbox_inches="tight")  # tight: keeps the colorbar label whole
     plt.close(fig)
 
 
 def main() -> None:
-    """Explain variant B, print the results, and save the two images."""
+    """Explain the members, print the results, and save the two images."""
     # Diagram: box "explain_cat.py (Start)", the top of the call chain
     image = load_cat()
-    variants = [run("B", build_variant_b, image)]
-    variant_b = variants[0]["predictor"]
+    variants = [run("MC dropout", build_predictor, image)]
 
-    print_prediction(variant_b)
+    print_prediction(variants[0]["predictor"], variants[0]["categories"])
     for variant in variants:
         print_variant(variant)
 
     # Diagram: box "Ausgabe"; the table is printed above, the two images are written to output/
     OUTPUT.mkdir(exist_ok=True)
-    regions = pixel_players(variant_b)
+    regions = pixel_players()
     save_quadrants(image, regions, OUTPUT / "quadrants.png")
     save_heatmap(image, regions, variants, OUTPUT / "shapley_heatmap.png")
     print(f"\nSaved {OUTPUT / 'quadrants.png'} and {OUTPUT / 'shapley_heatmap.png'}")

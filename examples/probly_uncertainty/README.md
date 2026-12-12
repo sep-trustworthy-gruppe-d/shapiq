@@ -2,8 +2,9 @@
 
 `explain_cat.py` explains the predictive uncertainty of a vision transformer with Monte Carlo
 (MC) dropout on one photo, with the game `ProblyUncertaintyGame` from
-`shapiq_games.probly_uncertainty` and its member predictor `ProblyViT` (variant B). Variant A,
-which builds the same members by hand, is described below.
+`shapiq_games.probly_uncertainty`. The user builds the probly representer that draws the
+members; `RepresenterPredictor` connects it to the game. How to build the representer is
+described below.
 
 This folder is not part of the example gallery: it is not listed in `EXAMPLE_GROUPS` in
 `docs/source/conf.py`, and the script's name does not start with `plot_`, so the docs build
@@ -29,28 +30,47 @@ two images to `output/`, which git ignores:
 - `quadrants.png`: the crop with the four players,
 - `shapley_heatmap.png`: the Shapley values per uncertainty, on one color scale.
 
-## The two variants
+## Building the members
 
-Both produce a `MemberPredictor`, which the game `ProblyUncertaintyGame` turns into
-uncertainties.
-
-**Variant B, `ProblyViT`**, builds everything in one call. The script uses it:
-
-```python
-predictor = ProblyViT.from_pretrained(image, grid=2, p=0.1, num_samples=8, seed=0)
-```
-
-**Variant A, `RepresenterPredictor`**, takes a finished probly representer and builds the same
-members by hand. For a Hugging Face ViT:
+The game does not build the members itself: the user builds a probly representer and passes it
+to `RepresenterPredictor`, which hides the patches of absent players and fixes the seed. The game
+`ProblyUncertaintyGame` turns the members' probabilities into uncertainties. For a Hugging Face
+ViT, as in the script:
 
 ```python
-import torch
 from probly import method
 from probly.representer import representer
 from transformers import ViTForImageClassification, ViTImageProcessor
 
-from shapiq_games.probly_uncertainty import RepresenterPredictor
+from shapiq_games.probly_uncertainty import RepresenterPredictor, vit_for_probly
 from shapiq_games.vision._regions import token_players
+
+model_id = "google/vit-base-patch32-384"
+processor = ViTImageProcessor.from_pretrained(model_id)
+model = ViTForImageClassification.from_pretrained(model_id).eval()
+pixel_values = processor(images=[image], return_tensors="pt")["pixel_values"]
+
+pred = method.dropout(
+    vit_for_probly(model), p=0.1, predictor_type="logit_classifier", shared_mask=True
+)
+members = representer(pred, num_samples=8)
+predictor = RepresenterPredictor(members, pixel_values, token_players(12, 2, 2), seed=0)
+```
+
+`vit_for_probly` returns a copy of the model that probly can use; the model passed in stays
+unchanged. The copy differs from the model in three ways:
+
+- it returns the logits as a tensor, because probly cannot read the output object of a Hugging
+  Face model,
+- it has a zero mask token, because `ViTForImageClassification` has none, so
+  `bool_masked_pos` would fail,
+- its own dropout is set to zero (see "probly switches on the model's own dropout" below).
+
+The same by hand, without the helper (this is what `test_by_hand_and_with_the_helper_give_the_same_game`
+in `tests/shapiq_games/test_probly_uncertainty.py` compares bit for bit):
+
+```python
+import torch
 
 
 class Logits(torch.nn.Module):
@@ -64,48 +84,37 @@ class Logits(torch.nn.Module):
         return self.model(pixel_values=pixel_values, bool_masked_pos=bool_masked_pos).logits
 
 
-model_id = "google/vit-base-patch32-384"
-processor = ViTImageProcessor.from_pretrained(model_id)
-model = ViTForImageClassification.from_pretrained(model_id).eval()
 model.vit.embeddings.mask_token = torch.nn.Parameter(torch.zeros(1, 1, 768))
-dropout_model = method.dropout(
-    Logits(model), p=0.1, predictor_type="logit_classifier", shared_mask=True
-)
-members = representer(dropout_model, num_samples=8)
-pixel_values = processor(images=[image], return_tensors="pt")["pixel_values"]
-predictor = RepresenterPredictor(members, pixel_values, token_players(12, 2, 2), seed=0)
+pred = method.dropout(Logits(model), p=0.1, predictor_type="logit_classifier", shared_mask=True)
 ```
 
-`Logits` is needed because probly cannot read the output object of a Hugging Face model, and
-the mask token because `ViTForImageClassification` has none; without these two steps the call
-fails.
+The mask token has to be set before `method.dropout`: probly copies the model, so a mask token
+set on the original afterwards never reaches the members.
 
-Variant A does not care how the representer draws its members, so it also works with other
-probly methods, for example a deep ensemble instead of MC dropout. probly's `method.ensemble`
-makes `num_members` copies of the model and resets their weights, so the members have to be
-trained before they are explained:
+`RepresenterPredictor` does not care how the representer draws its members, so it also works
+with other probly methods, for example a deep ensemble instead of MC dropout. probly's
+`method.ensemble` makes `num_members` copies of the model and resets their weights, so the
+members have to be trained before they are explained:
 
 ```python
-ensemble = method.ensemble(Logits(model), num_members=5, predictor_type="logit_classifier")
+ensemble = method.ensemble(
+    vit_for_probly(model), num_members=5, predictor_type="logit_classifier"
+)
 predictor = RepresenterPredictor(representer(ensemble), pixel_values, token_players(12, 2, 2))
 ```
 
-The representer must return categorical distributions, hence
-`predictor_type="logit_classifier"`; without it, `RepresenterPredictor` raises a `TypeError`.
+What `RepresenterPredictor` checks, and what stays with the user:
 
-|  | A: `RepresenterPredictor` | B: `ProblyViT` |
-|---|---|---|
-| Works with | any probly representer whose model takes a patch mask: other models, ensembles, other probly methods | Hugging Face `ViTForImageClassification` with MC dropout only |
-| Setup | by hand: logits wrapper, mask token, dropout, representer, patch order | one call, from an image or from a loaded model |
-| Pitfalls | a wrong patch order or a forgotten detail still runs and gives wrong values silently; the model's own dropout layers (see below) are the caller's problem | hides its choices (zero mask token, dropout before every linear layer including the classifier) behind one call |
-| Guards | none beyond the shape of the inputs | checks `grid` and `num_samples`, leaves the given model unchanged, switches off the model's own dropout |
-| Values | identical: `test_both_variants_give_the_same_game` in `tests/shapiq_games/test_probly_uncertainty.py` compares both bit for bit, and on the cat both gave `max \|phi_A - phi_B\| = 0` | |
-| Run time | the same, as B delegates to A | |
+| | |
+|---|---|
+| Checked when it is built | the input is a batch of one, `patch_players` are numbered from zero, `batch_size` is at least one, and a sampling representer (MC dropout) has no plain dropout layer with `p > 0` (missing `shared_mask=True`, or the model's own dropout) |
+| Checked when it is called | the coalitions have one column per player; the representer returns categorical distributions (else a `TypeError` that points to `predictor_type="logit_classifier"`). The game calls the predictor for the empty coalition when it is built, so this fails right away |
+| Left to the user | the logits wrapper and the mask token (or `vit_for_probly`), the patch order of `patch_players` (a wrong order runs and gives wrong values silently), and whether MC dropout on this model makes sense |
 
 ## Results on the cat (p = 0.1, 8 members, seed 0)
 
 The model predicts the whole crop as "Egyptian cat" (0.59), "tiger cat" (0.26), and "tabby cat"
-(0.11). Both variants give these Shapley values, in nats:
+(0.11). The script gives these Shapley values, in nats:
 
 | Player | phi_TU | phi_AU | phi_EU |
 |---|---|---|---|
@@ -160,9 +169,10 @@ that returns all three measures at once, would cut the run time to a third.
 
 **probly switches on the model's own dropout.** During sampling, probly puts every
 `nn.Dropout` into training mode, including the model's own. Those draw one mask per input, so a
-coalition's value would depend on the batch. `ProblyViT` sets their probability to zero;
-variant A leaves this to the caller. For `google/vit-base-patch32-384` it does not matter, as
-its own dropout is 0.0.
+coalition's value would depend on the batch. `RepresenterPredictor` therefore rejects a sampling
+representer whose model has such a layer with `p > 0`, and `vit_for_probly` sets the model's
+own dropout to zero. For `google/vit-base-patch32-384` it does not matter, as its own dropout is
+0.0.
 
 ## Open questions for the group
 
@@ -172,5 +182,9 @@ its own dropout is 0.0.
 - Mask token or removing the tokens of absent players (`"remove"` in shapiq's `ViTTokenModel`)?
   Removal does not work with shared dropout masks yet, as the mask's shape depends on the
   sequence length.
-- Should `ProblyViT` switch off the model's own dropout, or reject models that have some?
+- `RepresenterPredictor` rejects models with their own dropout (`p > 0`) instead of warning or
+  switching it off silently. Is an error the right choice?
+- Keep `vit_for_probly` as a helper, or leave the logits wrapper and the mask token to the user
+  (documented in the README)?
+- Make `token_players` public in `shapiq_games.vision`, so that users need no private import?
 - probly as an extra in `pyproject.toml` (its own extra, or part of `games`)?
