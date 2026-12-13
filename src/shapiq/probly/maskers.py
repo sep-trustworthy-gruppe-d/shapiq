@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import warnings
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any, cast
 
@@ -15,8 +16,9 @@ if TYPE_CHECKING:
 
 _CHANNELS_NDIM = 3  # images are (C, H, W) or (H, W, C); grayscale (H, W) has one dimension less
 _CHANNELS = (1, 3, 4)  # grayscale, RGB, RGBA
+_SLIC_RETRIES = 20  # SLIC may find fewer superpixels than asked for: then ask for more
 
-__all__ = ["CallableMasker", "FeatureMasker", "ImageMasker", "Masker"]
+__all__ = ["CallableMasker", "FeatureMasker", "ImageMasker", "Masker", "TokenMasker"]
 
 
 class Masker(ABC):
@@ -62,24 +64,14 @@ class FeatureMasker(Masker):
 class ImageMasker(Masker):
     """Images: the players are regions of the image, and absent regions take a baseline.
 
-    The regions are given in one of three ways, as in :func:`~shapiq.plot.image.image_plot` and
-    the image games of :mod:`shapiq_games`:
-
-    - ``grid``: a ``rows x columns`` grid over the image, the same for every image size (e.g.
-      ``grid=3`` for 9 players). The usual choice.
-    - ``patch_size``: square (or ``(height, width)``) patches of a fixed size in pixels, e.g. to
-      align the players with the tokens of a vision transformer. The number of players then depends
-      on the image size, and the last row and column may be smaller.
-    - ``regions``: any partition of the pixels, the player of every pixel, e.g. superpixels.
-
-    The players are numbered row by row from 0. Images are ``(C, H, W)`` as in torch, ``(H, W, C)``
-    or grayscale ``(H, W)``; the order of the channels is detected unless ``channels_first`` is set.
+    The regions are a ``grid`` (the same for every image size, numbered row by row), patches of a
+    ``patch_size`` in pixels, any ``regions`` (the player of every pixel), or ``superpixels`` of
+    every explained image (SLIC, needs scikit-image). Images are ``(C, H, W)``, ``(H, W, C)`` or
+    ``(H, W)``; the order of the channels is detected unless ``channels_first`` is set.
 
     Examples:
-        >>> ImageMasker(grid=3)  # 3 x 3 = 9 players
-        >>> ImageMasker(grid=(2, 4))  # 2 rows, 4 columns
-        >>> ImageMasker(patch_size=64)  # 64 x 64 pixel patches
-        >>> ImageMasker(regions=slic(image, n_segments=12, start_label=0))  # superpixels
+        >>> ImageMasker(grid=3)  # 3 x 3 = 9 players; grid=(2, 4) for 2 rows and 4 columns
+        >>> ImageMasker(superpixels=12)  # 12 superpixels of every explained image
     """
 
     def __init__(
@@ -88,30 +80,32 @@ class ImageMasker(Masker):
         *,
         patch_size: int | tuple[int, int] | None = None,
         regions: np.ndarray | None = None,
+        superpixels: int | None = None,
         baseline: np.ndarray | float = 0.0,
         channels_first: bool | None = None,
     ) -> None:
         """Initialize the masker.
 
         Args:
-            grid: The number of rows and columns of the grid, an int for a square grid.
-            patch_size: Alternatively, the side length of the patches in pixels, or their
-                ``(height, width)``.
-            regions: Alternatively, an integer array of shape ``(height, width)`` with the player
-                ``0, ..., n - 1`` of every pixel.
-            baseline: What absent pixels become: a scalar, a value per channel, or an array of the
-                shape of the image (e.g. the mean image of some background data). For normalized
-                inputs, ``0`` is the mean color of the normalization.
-            channels_first: Whether images with channels are ``(C, H, W)``. ``None`` detects it
-                from the shape (``(C, H, W)`` if both are possible).
+            grid: The rows and columns of the grid, an int for a square grid.
+            patch_size: Alternatively, the side length of the patches in pixels (or a pair).
+            regions: Alternatively, the player ``0, ..., n - 1`` of every pixel ``(height, width)``.
+            superpixels: Alternatively, the number of SLIC superpixels of the explained image.
+            baseline: What absent pixels become: a scalar, a value per channel, or an image. ``0``
+                is the mean color of normalized inputs.
+            channels_first: Whether images are ``(C, H, W)``. ``None`` detects it.
 
         Raises:
-            ValueError: If not exactly one of ``grid``, ``patch_size`` and ``regions`` is given, or
-                a size is below 1.
+            ValueError: If not exactly one way of regions is given, or a size is below 1.
         """
-        if sum(option is not None for option in (grid, patch_size, regions)) != 1:
-            msg = "Pass exactly one of grid, patch_size and regions."
+        if sum(option is not None for option in (grid, patch_size, regions, superpixels)) != 1:
+            msg = "Pass exactly one of grid, patch_size, regions and superpixels."
             raise ValueError(msg)
+        if superpixels is not None and superpixels < 1:
+            msg = f"superpixels must be at least 1, got {superpixels}."
+            raise ValueError(msg)
+        self.superpixels = superpixels
+        self._segmented: tuple[Any, np.ndarray] | None = None  # (image key, its superpixels)
         self.grid = None if grid is None else _pair(grid, "grid")
         self.patch_size = None if patch_size is None else _pair(patch_size, "patch_size")
         self.regions = None if regions is None else _check_regions(regions)
@@ -141,6 +135,8 @@ class ImageMasker(Masker):
                 msg = f"regions have the shape {self.regions.shape}, but the image is {(h, w)}."
                 raise ValueError(msg)
             return self.regions
+        if self.superpixels is not None:
+            return self._superpixel_regions(np.asarray(x))
         if self.grid is not None:
             rows, cols = self.grid
             if rows > h or cols > w:
@@ -150,6 +146,16 @@ class ImageMasker(Masker):
         ph, pw = cast("tuple[int, int]", self.patch_size)
         cols = -(-w // pw)
         return (np.arange(h) // ph)[:, None] * cols + (np.arange(w) // pw)[None, :]
+
+    def _superpixel_regions(self, x: np.ndarray) -> np.ndarray:
+        """The SLIC superpixels of the image, numbered from 0; kept for the last image."""
+        key = (x.shape, x.dtype.str, hash(x.tobytes()))
+        if self._segmented is not None and self._segmented[0] == key:
+            return self._segmented[1]
+        if x.ndim == _CHANNELS_NDIM and self._is_channels_first(x):
+            x = np.moveaxis(x, 0, -1)
+        self._segmented = (key, _superpixels(x, cast("int", self.superpixels)))
+        return self._segmented[1]
 
     def n_players(self, x: Any) -> int:
         """The number of regions."""
@@ -167,6 +173,144 @@ class ImageMasker(Masker):
                 baseline = baseline[:, None, None]
             return np.where(present, x, baseline)
         return np.where(present, x, self.baseline)
+
+
+class TokenMasker(ImageMasker):
+    """Vision transformers: absent regions become the model's mask token instead of gray pixels.
+
+    The players are groups of the tokens of a vision transformer: a ``grid`` over the tokens, or
+    ``regions`` or ``superpixels`` (a token belongs to the player of its center pixel). The image
+    stays unchanged; the model replaces the tokens of absent players by its mask token
+    (``bool_masked_pos`` of Hugging Face's ViT, a zero token while predicting for classifiers that
+    have none). The masked input is ``{"pixel_values": image, "bool_masked_pos": hidden tokens}``.
+
+    Examples:
+        >>> masker = TokenMasker(grid=3)  # 3 x 3 groups of tokens; token size from the model
+        >>> explainer = ProblyExplainer(rep, masker=masker, index="k-SII", max_order=2)
+    """
+
+    def __init__(
+        self,
+        grid: int | tuple[int, int] | None = None,
+        *,
+        token_size: int | None = None,
+        regions: np.ndarray | None = None,
+        superpixels: int | None = None,
+        channels_first: bool | None = None,
+        input_name: str = "pixel_values",
+        mask_name: str = "bool_masked_pos",
+    ) -> None:
+        """Initialize the masker.
+
+        Args:
+            grid: The rows and columns of groups of tokens, an int for a square grid.
+            token_size: The side length of a token in pixels. ``None``: from the model's config.
+            regions: Alternatively, the player of every pixel ``(height, width)``.
+            superpixels: Alternatively, the number of SLIC superpixels of the explained image.
+            channels_first: Whether images are ``(C, H, W)``. ``None`` detects it.
+            input_name: The keyword of the image in the model.
+            mask_name: The keyword of the token mask (``True`` for absent tokens).
+
+        Raises:
+            ValueError: If not exactly one of ``grid``, ``regions`` and ``superpixels`` is given.
+        """
+        super().__init__(
+            grid, regions=regions, superpixels=superpixels, channels_first=channels_first
+        )
+        if token_size is not None and token_size < 1:
+            msg = f"token_size must be at least 1, got {token_size}."
+            raise ValueError(msg)
+        self.token_size = token_size
+        self.input_name, self.mask_name = input_name, mask_name
+
+    def _token_grid(self, x: np.ndarray) -> tuple[int, int, int]:
+        """The token size and the number of token rows and columns of the image."""
+        if self.token_size is None:
+            msg = "TokenMasker needs token_size, e.g. 16 for google/vit-base-patch16-224."
+            raise ValueError(msg)
+        h, w = self._height_width(x)
+        rows, cols = h // self.token_size, w // self.token_size
+        if rows < 1 or cols < 1:
+            msg = f"The image {(h, w)} is smaller than one token of {self.token_size} pixels."
+            raise ValueError(msg)
+        return self.token_size, rows, cols
+
+    def token_players(self, x: Any) -> np.ndarray:
+        """Return the player of every token, ``(token rows, token columns)``."""
+        x = np.asarray(x)
+        size, rows, cols = self._token_grid(x)
+        if self.grid is not None:
+            grid_rows, grid_cols = self.grid
+            if grid_rows > rows or grid_cols > cols:
+                msg = f"A {grid_rows} x {grid_cols} grid needs at least that many tokens."
+                raise ValueError(msg)
+            return _grid_regions(rows, cols, grid_rows, grid_cols)
+        centers_y = np.arange(rows) * size + size // 2
+        centers_x = np.arange(cols) * size + size // 2
+        pixels = super().player_regions(x)
+        players = pixels[centers_y[:, None], centers_x[None, :]]
+        if len(np.unique(players)) != int(pixels.max()) + 1:
+            msg = "Every region needs the center of at least one token; use larger regions."
+            raise ValueError(msg)
+        return players
+
+    def player_regions(self, x: Any) -> np.ndarray:
+        """Return the player of every pixel: the player of its token (for the plots)."""
+        x = np.asarray(x)
+        size, rows, cols = self._token_grid(x)
+        h, w = self._height_width(x)
+        row = np.minimum(np.arange(h) // size, rows - 1)
+        col = np.minimum(np.arange(w) // size, cols - 1)
+        return self.token_players(x)[row[:, None], col[None, :]]
+
+    def n_players(self, x: Any) -> int:
+        """The number of groups of tokens."""
+        return int(self.token_players(x).max()) + 1
+
+    def mask(self, x: Any, coalition: np.ndarray) -> dict[str, np.ndarray]:  # type: ignore[override]
+        """Return the unchanged image and the mask of the tokens of absent players."""
+        x = np.asarray(x)
+        hidden = ~np.asarray(coalition, dtype=bool)[self.token_players(x)].reshape(-1)
+        return {self.input_name: x, self.mask_name: hidden}
+
+
+def _superpixels(image: np.ndarray, n: int) -> np.ndarray:
+    """Exactly ``n`` SLIC superpixels of an image ``(height, width[, channels])``, from 0.
+
+    SLIC may find fewer segments than asked for: then more are asked for. Extra segments are merged,
+    the smallest first, into their neighbor of the most similar color.
+    """
+    try:
+        from scipy.ndimage import binary_dilation
+        from skimage.segmentation import slic
+    except ImportError as error:  # pragma: no cover - depends on the environment
+        msg = "superpixels need scikit-image: pip install scikit-image."
+        raise ImportError(msg) from error
+    image = image.astype(float)
+    image = (image - image.min()) / (np.ptp(image) or 1.0)  # e.g. normalized inputs to [0, 1]
+    if image.ndim == _CHANNELS_NDIM and image.shape[-1] != 3:
+        image = image.mean(axis=-1)
+    channel_axis = -1 if image.ndim == _CHANNELS_NDIM else None
+    for requested in range(n, n + _SLIC_RETRIES):
+        labels = slic(
+            image, n_segments=requested, start_label=0, slic_zero=True, channel_axis=channel_axis
+        )
+        if len(np.unique(labels)) >= n:
+            break
+    if len(np.unique(labels)) < n:
+        warnings.warn(
+            f"Found only {len(np.unique(labels))} superpixels instead of {n}.", stacklevel=4
+        )
+    colors = image.reshape(labels.size, -1)  # the color of every pixel
+    while len(segments := np.unique(labels)) > n:
+        small = labels == segments[np.argmin([(labels == s).sum() for s in segments])]
+        neighbors = np.unique(labels[binary_dilation(small) & ~small])
+        color = colors[small.ravel()].mean(axis=0)
+        distance = [
+            np.linalg.norm(colors[(labels == m).ravel()].mean(0) - color) for m in neighbors
+        ]
+        labels[small] = neighbors[int(np.argmin(distance))]
+    return np.unique(labels, return_inverse=True)[1].reshape(labels.shape)
 
 
 def _pair(value: int | tuple[int, int], name: str) -> tuple[int, int]:

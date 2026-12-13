@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 from math import isqrt
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import matplotlib.pyplot as plt
 import numpy as np
-from matplotlib.colors import LinearSegmentedColormap
+from matplotlib.cm import ScalarMappable
+from matplotlib.colors import LinearSegmentedColormap, ListedColormap
+from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 
-from ._config import BLUE, LINES, NEUTRAL, RED
-from .utils import player_names, strength_color
+from ._config import BLUE, NEUTRAL, RED
+from .utils import add_prediction, format_scaled, player_names, strength_color
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -22,11 +24,15 @@ if TYPE_CHECKING:
 
     from shapiq.interaction_values import InteractionValues
 
+    from .utils import Prediction
+
 __all__ = ["image_plot"]
 
 _MAX_LABELED_PLAYERS = 16  # the regions are only labeled while the labels stay readable
 _GRAYSCALE_NDIM = 2
 _PAIR = 2
+_AUTO_LINES = 3  # the strongest pairs drawn on the image by default
+_MIN_ALPHA, _MAX_ALPHA = 0.12, 0.6  # the color of weak regions lets the image show through
 
 
 def _grid_regions(height: int, width: int, rows: int, cols: int) -> np.ndarray:
@@ -76,6 +82,14 @@ def _region_centers(
     return centers_x, centers_y, counts
 
 
+def _outline(regions: np.ndarray) -> np.ndarray:
+    """The pixels at the border of two regions."""
+    outline = np.zeros(regions.shape, dtype=bool)
+    outline[:, 1:] |= regions[:, 1:] != regions[:, :-1]
+    outline[1:, :] |= regions[1:, :] != regions[:-1, :]
+    return outline
+
+
 def _value_color(value: float) -> str:
     """Red for positive and blue for negative values, as in the bar plot."""
     return RED.hex if value >= 0 else BLUE.hex
@@ -98,15 +112,27 @@ def _draw_regions(
 ) -> None:
     """Draw the value of every region over the image and label the regions.
 
-    The ``focus`` region is outlined and labeled with its own effect. With ``compact`` labels, a
-    node at the center of every region shows its value as in the network plot (larger and more
-    intense for stronger values), with the name above and the value below it, and the regions are
-    colored more lightly, so that the lines between the nodes stand out.
+    The ``focus`` region is outlined and labeled with its own effect. ``compact`` labels are nodes
+    as in the network plot (name above, value below), over lighter regions, for the lines.
     """
     cmap = LinearSegmentedColormap.from_list("image_plot", [BLUE.hex, NEUTRAL.hex, RED.hex])
     ax.imshow(image, cmap="gray" if image.ndim == _GRAYSCALE_NDIM else None)
+    # stronger regions are colored more intensely, weak ones keep the image visible
+    strength = np.clip(np.abs(values) / limit, 0.0, 1.0)
+    alpha = _MIN_ALPHA + (_MAX_ALPHA - _MIN_ALPHA) * strength
     heat = ax.imshow(
-        values[regions], cmap=cmap, vmin=-limit, vmax=limit, alpha=0.35 if compact else 0.55
+        values[regions],
+        cmap=cmap,
+        vmin=-limit,
+        vmax=limit,
+        alpha=(0.7 if compact else 1.0) * alpha[regions],
+    )
+    outline = _outline(regions)  # the borders of the regions, as in the network plot
+    ax.imshow(
+        np.ma.masked_where(~outline, outline.astype(float)),
+        cmap=ListedColormap(["white"]),
+        alpha=0.8,
+        interpolation="nearest",
     )
     if focus is not None and (regions == focus).any():
         ax.contour(regions == focus, levels=[0.5], colors="#333333", linewidths=2.5)
@@ -116,11 +142,13 @@ def _draw_regions(
             x, y = centers_x[player], centers_y[player]
             is_focus = player == focus
             value = focus_value if is_focus else values[player]
-            text = f"own {value:+.3g}" if is_focus else f"{value:+.3g}"
-            box = {"fc": "white", "ec": "none", "alpha": 0.8, "pad": 1.5}
-            if compact:  # a node as in the network plot, name above and value below it
+            text = format_scaled(value, limit)
+            text = f"own {text}" if is_focus else text
+            shift = 0.0  # the name above and the value below the center
+            if compact:  # a node as in the network plot
                 strength = abs(value) / limit
                 diameter = 10 + 24 * np.sqrt(min(strength, 1.0))
+                shift = diameter / 2 + 7
                 ax.scatter(
                     x,
                     y,
@@ -130,50 +158,29 @@ def _draw_regions(
                     linewidths=1.5,
                     zorder=6,
                 )
-                for label, shift, color, weight in (
-                    (names[player], diameter / 2 + 7, "black", "bold"),
-                    (text, -diameter / 2 - 7, _value_color(value), "normal"),
-                ):
-                    ax.annotate(
-                        label,
-                        (x, y),
-                        xytext=(0, shift),
-                        textcoords="offset points",
-                        ha="center",
-                        va="center",
-                        fontsize=8,
-                        fontweight=weight,
-                        color=color,
-                        zorder=7,
-                        bbox=box,
-                    )
-            else:
-                ax.text(
-                    x,
-                    y,
-                    names[player],
+            for label, sign, color, weight in (
+                (names[player], 1, "black", "bold"),
+                (text, -1, _value_color(value), "normal"),
+            ):
+                ax.annotate(
+                    label,
+                    (x, y),
+                    xytext=(0, sign * shift),
+                    textcoords="offset points",
                     ha="center",
-                    va="bottom",
-                    fontsize=9,
-                    zorder=6,
-                    fontweight="bold",
-                    bbox=box,
-                )
-                ax.text(
-                    x,
-                    y,
-                    text,
-                    ha="center",
-                    va="top",
-                    fontsize=9,
-                    zorder=6,
-                    color=_value_color(value),
-                    bbox=box,
+                    va="center" if compact else ("bottom" if sign > 0 else "top"),
+                    fontsize=8 if compact else 9,
+                    fontweight=weight,
+                    color=color,
+                    zorder=7,
+                    bbox={"fc": "white", "ec": "none", "alpha": 0.8, "pad": 1.5},
                 )
     ax.set_axis_off()
-    ax.set_title(heading, loc="left")
-    colorbar = fig.colorbar(heat, ax=ax, fraction=0.046, pad=0.02)
-    colorbar.set_label(colorbar_label)
+    ax.set_title(heading, loc="left", fontsize=12)
+    scale = ScalarMappable(norm=heat.norm, cmap=cmap)  # the colorbar shows the full colors
+    colorbar = fig.colorbar(scale, ax=ax, fraction=0.046, pad=0.02)
+    colorbar.set_label(colorbar_label, fontsize=11)
+    colorbar.ax.tick_params(labelsize=9, length=0)
     colorbar.outline.set_visible(False)
 
 
@@ -184,11 +191,7 @@ def _draw_lines(
     limit: float,
     n_players: int,
 ) -> None:
-    """Draw pairwise interactions as lines between the centers of their regions.
-
-    As in the network plot, stronger interactions are wider and more opaque. The value of every
-    line is written at its middle.
-    """
+    """Draw pairwise interactions as lines between the regions, wider for stronger ones."""
     centers_x, centers_y, counts = _region_centers(regions, n_players)
     x_limits, y_limits = ax.get_xlim(), ax.get_ylim()
     for (i, j), value in pairs.items():
@@ -216,7 +219,7 @@ def _draw_lines(
         ax.text(
             sum(xs) / 2,
             sum(ys) / 2,
-            f"{value:+.2g}",
+            format_scaled(value, limit),
             ha="center",
             va="center",
             fontsize=7.5,
@@ -234,37 +237,72 @@ def _draw_effects(
     names: Sequence[str],
     limit: float,
     value_label: str | None,
+    errors: list[float] | None = None,
 ) -> None:
-    """Draw the strongest effects of single regions and of groups of regions as bars."""
+    """Draw the strongest effects of single regions and of groups of regions as in the bar plot.
+
+    ``errors`` are drawn as error bars, e.g. the spread of the values over several runs.
+    """
     values = list(effects.values())
-    bars = ax.barh(range(len(values)), values, height=0.55, color=[_value_color(v) for v in values])
-    labels = ax.bar_label(bars, fmt="%+.3g", padding=3, fontsize=9)
-    for label, value in zip(labels, values, strict=True):
-        label.set_color(_value_color(value))
-    ax.set_yticks(range(len(values)), [" x ".join(names[i] for i in key) for key in effects])
+    positions = range(len(values))
+    spread = errors if errors is not None else [0.0] * len(values)
+    ends = [0.0, *(v - e for v, e in zip(values, spread, strict=True))]
+    ends += [v + e for v, e in zip(values, spread, strict=True)]
+    ax.barh(
+        positions,
+        values,
+        height=0.7,
+        color=[_value_color(v) for v in values],
+        zorder=2,
+        xerr=errors,
+        error_kw={"ecolor": "#333333", "elinewidth": 1.2, "capsize": 4, "zorder": 3},
+    )
+    for position, value, error in zip(positions, values, spread, strict=True):
+        ax.text(
+            value + (error + 0.02 * limit) * (1 if value >= 0 else -1),
+            position,
+            format_scaled(value, limit),
+            ha="left" if value >= 0 else "right",
+            va="center",
+            fontsize=11,
+            color=_value_color(value),
+        )
+    for position in positions:  # dotted lines between the rows, as in the bar plot
+        ax.axhline(position + 0.5, color="#888888", lw=0.5, dashes=(1, 5), zorder=-1)
+    ax.set_yticks(
+        list(positions), [" x ".join(names[i] for i in key) for key in effects], fontsize=12
+    )
     ax.invert_yaxis()
-    ax.axvline(0, color=LINES.hex, lw=1)
-    ax.set_xlim(-limit * 1.6, limit * 1.6)
-    ax.set_axisbelow(True)
-    ax.grid(axis="x", color="#eeeeee", lw=1)
-    ax.tick_params(length=0)
-    for spine in ax.spines.values():
-        spine.set_visible(False)
+    ax.axvline(0, color="#000000", lw=1, zorder=1)
+    low, high = min(ends), max(ends)
+    padding = 0.3 * max(high - low, 1e-12)  # room for the labels
+    ax.set_xlim(low - (padding if low < 0 else 0.05 * padding), high + padding)
+    ax.tick_params("x", labelsize=11)
+    ax.yaxis.set_ticks_position("none")
+    for side in ("top", "right", "left"):
+        ax.spines[side].set_visible(False)
 
     what = "interaction value" if value_label is None else f"effect on {value_label}"
     positive = "positive" if value_label is None else f"raises {value_label}"
     negative = "negative" if value_label is None else f"lowers {value_label}"
     has_groups = any(len(key) > 1 for key in effects)
-    ax.set_xlabel(what)
+    ax.set_xlabel(what, fontsize=12)
     ax.set_title(
         "Strongest effects" + (" (regions and groups A x B)" if has_groups else " (regions)"),
         loc="left",
+        fontsize=12,
     )
+    handles: list[Any] = [
+        Patch(color=RED.hex, label=positive),
+        Patch(color=BLUE.hex, label=negative),
+    ]
+    if errors is not None:
+        handles.append(Line2D([], [], color="#333333", marker="|", markersize=8, label="± spread"))
     ax.legend(
-        handles=[Patch(color=RED.hex, label=positive), Patch(color=BLUE.hex, label=negative)],
+        handles=handles,
         loc="upper center",
         bbox_to_anchor=(0.5, -0.14),
-        ncol=2,
+        ncol=len(handles),
         frameon=False,
     )
 
@@ -279,46 +317,37 @@ def image_plot(
     top_k: int = 8,
     title: str | None = None,
     value_label: str | None = None,
-    interactions: int = 0,
+    interactions: int | None = None,
     focus: int | None = None,
+    prediction: Prediction | None = None,
+    spread: InteractionValues | None = None,
     show: bool = False,
 ) -> tuple[Figure, tuple[Axes, Axes]] | None:
     """Plot the effects of the regions of an image on the image.
 
-    The players are regions of the image: the cells of a grid or any other partition, e.g.
-    superpixels. The left plot colors every region by its first-order value over the image
-    (red for positive and blue for negative values), the right plot shows the ``top_k`` strongest
-    effects of single regions and, if they were computed, of groups of regions.
-
-    Interactions of pairs of regions can be drawn on the image as well: ``interactions`` draws the
-    strongest ones as lines between the centers of the regions, and ``focus`` colors every region
-    by its interaction with one region instead of its own effect, so that the image shows which
-    regions act together with it.
+    The players are regions of the image (a grid or e.g. superpixels). The left plot colors every
+    region by its first-order value (red positive, blue negative, more intense when stronger) and
+    draws the strongest pairwise interactions as lines between the regions; the right plot shows
+    the ``top_k`` strongest effects of regions and groups as in the bar plot. Unlike the bar or
+    network plot, it shows *where* the effects are; ``focus`` shows the interactions of one region.
 
     Args:
-        interaction_values: The explanation of the regions as an InteractionValues object.
-        image: The explained image, an array of shape ``(height, width)`` or ``(height, width, 3)``
-            or anything that converts to it, e.g. a ``PIL`` image.
-        grid: The regions are the cells of a grid over the image, numbered row by row from 0.
-            An int ``g`` is a ``g x g`` grid, a tuple is ``(rows, columns)``. Defaults to a square
-            grid if ``regions`` is not given.
-        regions: Alternatively, an integer array of the shape of the image with the player of every
-            pixel (e.g. from superpixels). Not together with ``grid``.
-        feature_names: The names of the regions (list or dict mapping the player to its name). If
-            no names are provided, the player indices are used. Defaults to ``None``.
+        interaction_values: The explanation of the regions.
+        image: The image ``(height, width[, 3])``, or e.g. a ``PIL`` image.
+        grid: The regions are a grid, ``g`` or ``(rows, columns)``, numbered row by row. Default:
+            a square grid if ``regions`` is not given.
+        regions: Alternatively, the player of every pixel, of the shape of the image.
+        feature_names: The names of the regions (list or dict), else the player indices.
         top_k: The number of effects in the bar chart. Defaults to ``8``.
-        title: A headline, e.g. the predicted class. The index and the baseline value are
-            appended. Defaults to ``None``.
-        value_label: What the values explain, e.g. ``"uncertainty"`` or ``"the prediction"``. It
-            appears in the axis label and the legend. Defaults to ``None``.
-        interactions: The number of the strongest pairwise interactions to draw as lines between
-            the centers of their regions (red for positive, blue for negative values, thicker for
-            stronger ones). With ``focus``, only the interactions of the focused region. Needs
-            interactions of order 2. Defaults to ``0`` (no lines).
-        focus: A region whose interactions are shown: the regions are colored by their pairwise
-            interaction with it, it is outlined, and the bar chart shows the effects of the groups
-            that contain it. Needs interactions of order 2. Defaults to ``None`` (the first-order
-            values).
+        title: A headline; the index and the baseline value are appended.
+        value_label: What the values explain, e.g. ``"uncertainty"``, for the axis and legend.
+        interactions: The number of strongest pairwise interactions drawn as lines (with
+            ``focus``, of the focused region). ``None``: 3, ``0``: none.
+        focus: A region whose interactions are shown: the regions are colored by their interaction
+            with it, and the bar chart shows the groups that contain it. Needs order 2.
+        prediction: The predicted class, shown at the top right: a name or ``(name, probability)``.
+        spread: The uncertainty of every value (e.g. its standard deviation over several runs),
+            drawn as error bars: an effect shorter than its error bar may be noise.
         show: Whether to show the plot. Defaults to ``False``.
 
     Returns:
@@ -327,19 +356,23 @@ def image_plot(
 
     Raises:
         ValueError: If the regions do not match the image or the players, ``interactions`` is
-            negative, ``focus`` is no player, or ``focus`` is given without pairwise interactions.
+            negative, ``focus`` is no player, ``focus`` is given without pairwise interactions,
+            or ``spread`` has other players.
 
     Example:
         >>> iv = explainer.explain(image)  # an explanation with 9 players
-        >>> fig, axes = image_plot(iv, image, grid=3, title="Predicted class: crocodile")
+        >>> fig, axes = image_plot(iv, image, grid=3, prediction=("crocodile", 0.91))
         >>> fig, axes = image_plot(iv, image, grid=3, interactions=5)  # the 5 strongest pairs
         >>> fig, axes = image_plot(iv, image, grid=3, focus=4)  # what acts together with region 4
+        >>> fig, axes = image_plot(mean, image, grid=3, spread=std)  # with error bars
     """
     n_players = interaction_values.n_players
     image = np.asarray(image)
     regions = _get_regions(image, n_players, grid, regions)
     names = player_names(feature_names, n_players)
 
+    if interactions is None:
+        interactions = _AUTO_LINES
     if interactions < 0:
         msg = f"interactions must be at least 0, got {interactions}."
         raise ValueError(msg)
@@ -358,6 +391,12 @@ def image_plot(
         key=lambda k: -abs(interaction_values[k]),
     )
     effects = {key: float(interaction_values[key]) for key in ranked[:top_k]}
+    errors = None
+    if spread is not None:
+        if spread.n_players != n_players:
+            msg = f"spread has {spread.n_players} players, but the explanation has {n_players}."
+            raise ValueError(msg)
+        errors = [abs(float(spread[key])) for key in effects]
     lines = dict(sorted(pairs.items(), key=lambda kv: -abs(kv[1]))[:interactions])
     what = "interaction value" if value_label is None else f"effect on {value_label}"
     if focus is None:
@@ -395,7 +434,7 @@ def image_plot(
     )
     if lines:
         _draw_lines(left, regions, lines, limit, n_players)
-    _draw_effects(right, effects, names, limit, value_label)
+    _draw_effects(right, effects, names, limit, value_label, errors)
     headline = f"{title}   |   " if title else ""
     fig.suptitle(
         f"{headline}{interaction_values.index}, baseline value: {interaction_values.baseline_value:.4g}",
@@ -404,6 +443,7 @@ def image_plot(
         fontsize=12,
     )
     fig.tight_layout()
+    add_prediction(fig, prediction)
 
     if not show:
         return fig, (left, right)

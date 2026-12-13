@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.lines import Line2D
 
-from .utils import abbreviate_feature_names, format_value, player_names, strength_color
+from .utils import (
+    abbreviate_feature_names,
+    add_prediction,
+    format_scaled,
+    player_names,
+    strength_color,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -18,6 +24,8 @@ if TYPE_CHECKING:
     from matplotlib.figure import Figure
 
     from shapiq.interaction_values import InteractionValues
+
+    from .utils import Prediction
 
 __all__ = ["heatmap_plot"]
 
@@ -92,10 +100,40 @@ def _as_panels(
     return panels
 
 
-def _format(value: float, limit: float) -> str:
-    """Round a value to the scale of the plot, so that all labels have the same precision."""
-    decimals = max(0, 1 - int(np.floor(np.log10(limit))))
-    return format_value(value, f"%+.{decimals}f") if round(value, decimals) else "0"
+def _add_feature_images(ax: Axes, images: Sequence[np.ndarray], cell: float) -> None:
+    """Show a small image of every feature next to its name, below and left of the matrix."""
+    from matplotlib.offsetbox import AnnotationBbox, OffsetImage
+
+    fig = cast("Figure", ax.get_figure())
+    fig.canvas.draw()  # the size of the names is known after drawing
+    renderer = fig.canvas.get_renderer()  # type: ignore[attr-defined]
+    points = 72 / fig.dpi
+
+    def extent(labels: Sequence[Any], side: int) -> float:
+        sizes = [label.get_window_extent(renderer).size[side] for label in labels]
+        return max(sizes, default=0.0) * points + 6
+
+    below = extent(ax.get_xticklabels(), 1)
+    left = extent(ax.get_yticklabels(), 0)
+    n_shown = len(images)
+    for position, image in enumerate(images):
+        zoom = 0.8 * cell / max(image.shape[:2])
+        for xy, offset, alignment in (
+            ((position, n_shown - 0.5), (0, -below), (0.5, 1.0)),  # below the name of the column
+            ((-0.5, position), (-left, 0), (1.0, 0.5)),  # left of the name of the row
+        ):
+            ax.add_artist(
+                AnnotationBbox(
+                    OffsetImage(image, zoom=zoom),
+                    xy,
+                    xybox=offset,
+                    xycoords="data",
+                    boxcoords="offset points",
+                    box_alignment=alignment,
+                    frameon=False,
+                    annotation_clip=False,
+                )
+            )
 
 
 def _cell_points(ax: Axes, n_cells: int) -> float:
@@ -147,27 +185,27 @@ def _draw_panel(
         zorder=2,
     )
 
-    if annotate is None:
-        annotate_cells = (
-            strength >= _ANNOTATED_STRENGTH if n_shown <= _MAX_ANNOTATED_PLAYERS else None
-        )
+    if annotate is None:  # the stronger cells, while the values stay readable
+        shown_text = (strength >= _ANNOTATED_STRENGTH) & (n_shown <= _MAX_ANNOTATED_PLAYERS)
     else:
-        annotate_cells = np.full(len(values), annotate)
-    if annotate_cells is not None:
-        for row, col, value, s, show in zip(
-            rows[drawn], cols[drawn], values, strength, annotate_cells, strict=True
-        ):
-            if show:
-                ax.text(
-                    col,
-                    row,
-                    _format(value, limit),
-                    ha="center",
-                    va="center",
-                    fontsize=7.5,
-                    color="white" if s > 0.5 else "#333333",
-                    zorder=3,
-                )
+        shown_text = np.full(len(values), annotate)
+    for row, col, value, s in zip(
+        rows[drawn][shown_text],
+        cols[drawn][shown_text],
+        values[shown_text],
+        strength[shown_text],
+        strict=True,
+    ):
+        ax.text(
+            col,
+            row,
+            format_scaled(value, limit),
+            ha="center",
+            va="center",
+            fontsize=7.5,
+            color="white" if s > 0.5 else "#333333",
+            zorder=3,
+        )
 
     rotate = max((len(label) for label in labels), default=0) > _MAX_UPRIGHT_LABEL
     ax.set_xticks(
@@ -182,31 +220,17 @@ def _draw_panel(
 
 def _add_legend(ax: Axes, limit: float, cell: float, label: str, *, outside: bool) -> None:
     """Add a legend in the style of the SI graph plot, with the values of the scale."""
+
+    def dot(strength: float, face: str | tuple[float, ...], edge: str, text: str) -> Line2D:
+        size = float(np.sqrt(_marker_size(strength, cell)))
+        return Line2D([], [], marker="o", linestyle="None", markersize=size, label=text,
+                      markerfacecolor=face, markeredgecolor=edge)  # fmt: skip
+
     handles = [
-        Line2D(
-            [],
-            [],
-            marker="o",
-            linestyle="None",
-            markersize=float(np.sqrt(_marker_size(abs(v) / limit, cell))),
-            markerfacecolor=strength_color(v, abs(v) / limit),
-            markeredgecolor="none",
-            label=_format(v, limit),
-        )
+        dot(abs(v) / limit, strength_color(v, abs(v) / limit), "none", format_scaled(v, limit))
         for v in (limit, 0.4 * limit, -0.4 * limit, -limit)
     ]
-    handles.append(
-        Line2D(
-            [],
-            [],
-            marker="o",
-            linestyle="None",
-            markersize=float(np.sqrt(_marker_size(0.4, cell))),
-            markerfacecolor="white",
-            markeredgecolor="black",
-            label="first order",
-        )
-    )
+    handles.append(dot(0.4, "white", "black", "first order"))
     ax.legend(
         handles=handles,
         title=label,
@@ -235,65 +259,50 @@ def heatmap_plot(
     annotate: bool | None = None,
     abbreviate: bool = False,
     title: str | None = None,
-    value_label: str | None = None,
+    value_label: str | Mapping[str, str] | None = None,
+    feature_images: Sequence[Any] | None = None,
+    prediction: Prediction | None = None,
     ax: Axes | None = None,
     figsize: tuple[float, float] | None = None,
     show: bool = False,
 ) -> tuple[Figure, Axes | list[Axes]] | None:
     """Plots all pairwise interactions as a matrix, or compares several explanations.
 
-    Every row and column is a feature. A dot shows the pairwise interaction of two features: red
-    for positive and blue for negative values, larger and more opaque for stronger ones, as the
-    nodes and edges of the network plot. The outlined dots on the diagonal are the first-order
-    values. Like the upset plot, the matrix has a gray background, so that missing and weak
-    interactions stay visible as such. Unlike the network plot, it stays readable for many
-    features, and with ``sort="cluster"`` features that interact form visible blocks.
-
-    Several explanations of the same features, e.g. the total, aleatoric and epistemic uncertainty
-    of one input, or the explanations of several classes or models, are drawn side by side with one
-    order of the features and one scale: equal dots are equal values in every panel. This shows at a
-    glance which of them carries the interactions, which no other plot does.
-    Interactions of more than two features are not shown; see the :func:`~shapiq.plot.upset_plot`
-    for them.
+    A dot shows the interaction of two features: red for positive and blue for negative values,
+    larger and more intense for stronger ones, as in the network plot; the outlined dots on the
+    diagonal are the first-order values. Unlike the network plot it stays readable for many
+    features, and ``sort="cluster"`` groups features that interact. Several explanations of the
+    same features (e.g. total, aleatoric and epistemic uncertainty) are drawn side by side with one
+    order and one scale. Higher orders are not shown; see :func:`~shapiq.plot.upset_plot`.
 
     Args:
-        interaction_values: An ``InteractionValues`` object, e.g. with ``max_order=2``, or several
-            of them to compare: a list, or a dict mapping a name (the panel title) to each. With
-            only first-order values, just the diagonal is filled.
-        feature_names: The names of the features (list or dict mapping the player to its name).
-            If no names are provided, the player indices are used. Defaults to ``None``.
-        max_display: The maximum number of features to show: those with the largest sum of
-            absolute first-order values and interactions. ``None`` shows all features. Defaults
-            to ``20``.
-        sort: The order of the features: by their ``"index"``, by their ``"importance"``, or by
-            hierarchical clustering of their interactions (``"cluster"``). Defaults to ``"index"``.
-        show_main_effects: Whether to show the first-order values on the diagonal. Defaults to
-            ``True``.
-        triangle: Whether to show every pair once, in the lower triangle. ``False`` shows the
-            symmetric matrix, so that a row holds all partners of a feature. Defaults to ``True``.
-        share_scale: Whether several explanations share one scale, so that their values compare
-            directly (e.g. that the epistemic uncertainty is much smaller than the total one).
-            ``False`` gives every explanation its own scale and legend, to see the pattern within
-            each of them. Defaults to ``True``.
-        annotate: Whether to write the values into the cells. ``None`` writes the values of the
-            stronger cells for up to 12 features. Defaults to ``None``.
-        abbreviate: Whether to abbreviate the feature names. Defaults to ``False``.
-        title: A headline. Defaults to ``None``.
-        value_label: What the values explain, e.g. ``"uncertainty"`` or ``"the prediction"``. It
-            titles the legend. Defaults to ``None`` (``"interaction value"``).
-        ax: An existing axis to draw a single explanation on. Defaults to ``None`` (a new figure).
-        figsize: The size of a new figure. Defaults to ``None`` (depending on the number of
-            features and explanations).
-        show: Whether to show the plot. Defaults to ``False``.
+        interaction_values: An ``InteractionValues`` object (e.g. ``max_order=2``), or several to
+            compare: a list, or a dict mapping the panel titles to them.
+        feature_names: The names of the features (list or dict), else the player indices.
+        max_display: The most features to show, the most important ones; ``None`` shows all.
+        sort: The order of the features: ``"index"``, ``"importance"``, or ``"cluster"``.
+        show_main_effects: Whether to show the first-order values on the diagonal.
+        triangle: Whether to show every pair once, in the lower triangle, or the full matrix.
+        share_scale: Whether several explanations share one scale, or each has its own.
+        annotate: Whether to write the values into the cells. ``None``: the stronger cells, for
+            up to 12 features.
+        abbreviate: Whether to abbreviate the feature names.
+        title: A headline.
+        value_label: What the values explain, e.g. ``"uncertainty"``, for the legend; a dict maps
+            the panel names to their labels.
+        feature_images: An image per player (array or ``PIL`` image), shown next to its name.
+        prediction: The predicted class, shown at the top right: a name or ``(name, probability)``.
+        ax: An existing axis to draw a single explanation on.
+        figsize: The size of a new figure (default: from the number of features and panels).
+        show: Whether to show the plot.
 
     Returns:
         If ``show`` is ``False``, the figure and the axis of the plot (a list of axes for several
         explanations), otherwise ``None``.
 
     Raises:
-        ValueError: If there are no players or no explanations, the explanations to compare have
-            different numbers of players, ``ax`` is given for several explanations, ``sort`` is
-            unknown, ``max_display`` is below 1, or there are fewer feature names than players.
+        ValueError: If the explanations are empty or do not match, ``ax`` is given for several,
+            ``sort`` is unknown, ``max_display`` is below 1, or names or images are missing.
 
     Example:
         >>> iv = explainer.explain(x)  # e.g. index="k-SII", max_order=2
@@ -321,6 +330,12 @@ def heatmap_plot(
             np.fill_diagonal(m, np.nan)
 
     names = player_names(feature_names, n_players)
+    images: list[np.ndarray] | None = None
+    if feature_images is not None:
+        images = [np.asarray(image) for image in feature_images]
+        if len(images) < n_players:
+            msg = f"There are {n_players} players, but only {len(images)} feature images."
+            raise ValueError(msg)
     labels = [names[p] for p in players]
     if abbreviate:
         labels = abbreviate_feature_names(labels)
@@ -342,7 +357,10 @@ def heatmap_plot(
     else:
         fig, axes = cast("Figure", ax.get_figure()), [ax]
 
-    label = "interaction value" if value_label is None else f"effect on {value_label}"
+    def label_of(name: str | None) -> str:
+        what = value_label.get(str(name)) if isinstance(value_label, Mapping) else value_label
+        return "interaction value" if what is None else f"effect on {what}"
+
     hidden = f"top {n_shown} of {n_players} features" if n_shown < n_players else ""
     for k, (panel_ax, (name, iv), matrix, limit) in enumerate(
         zip(axes, panels, shown, limits, strict=True)
@@ -351,9 +369,15 @@ def heatmap_plot(
             panel_ax, matrix, labels, limit=limit, annotate=annotate, triangle=triangle
         )
         heading = title if single else name
-        details = f"{iv.index}, baseline value: {iv.baseline_value:.4g}"
+        strongest = float(np.nanmax(np.abs(matrix))) if np.isfinite(matrix).any() else 0.0
+        details = (
+            f"{iv.index}, baseline value: {iv.baseline_value:.4g}, "
+            f"strongest: \u00b1{format_scaled(strongest, limit).lstrip('+')}"
+        )
         if single and hidden:
             details += f", {hidden}"
+        if images is not None:
+            _add_feature_images(panel_ax, [images[p] for p in players], cell)
         if heading:
             panel_ax.set_title(heading, loc="left", fontsize=11, fontweight="bold", pad=18)
         panel_ax.text(
@@ -361,12 +385,13 @@ def heatmap_plot(
         )
         if not (share_scale and k < len(panels) - 1):  # one legend per scale
             # in the triangle, the empty upper right holds the legend
-            _add_legend(panel_ax, limit, cell, label, outside=not triangle)
+            _add_legend(panel_ax, limit, cell, label_of(name), outside=not triangle)
 
     if not single:  # one headline over the compared explanations
         headline = "   |   ".join(part for part in (title, hidden) if part)
         if headline:
             fig.suptitle(headline, x=0.02, ha="left", fontsize=12)
+    add_prediction(fig, prediction)
 
     if not show:
         return fig, axes[0] if single else axes

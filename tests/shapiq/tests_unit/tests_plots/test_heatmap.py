@@ -217,3 +217,19 @@ def test_heatmap_invalid_input() -> None:
         heatmap_plot(iv, max_display=0)
     with pytest.raises(ValueError, match="feature names"):
         heatmap_plot(iv, feature_names=["a"])
+
+
+def test_heatmap_feature_images_and_prediction() -> None:
+    from matplotlib.offsetbox import AnnotationBbox
+
+    images = [np.full((8, 8, 3), 40 * i, dtype=np.uint8) for i in range(4)]
+    fig, ax = heatmap_plot(make_values(4), feature_images=images, prediction=("cat", 0.5))
+    boxes = [a for a in ax.artists if isinstance(a, AnnotationBbox)]
+    assert len(boxes) == 2 * 4  # below every column and left of every row
+    assert [t.get_text() for t in ax.get_xticklabels()] == ["0", "1", "2", "3"]  # names stay
+    assert [t.get_text() for t in fig.texts if t.get_gid() == "prediction"] == [
+        "predicted class: cat  (50.0%)"
+    ]
+    assert any("strongest" in t.get_text() for t in ax.texts)
+    with pytest.raises(ValueError, match="feature images"):
+        heatmap_plot(make_values(4), feature_images=images[:2])

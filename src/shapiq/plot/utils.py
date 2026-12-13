@@ -16,11 +16,23 @@ import numpy as np
 
 from shapiq.interaction_values import InteractionValues, InteractionValuesBatch
 
+from ._config import LINES
+
 if TYPE_CHECKING:
     from matplotlib.axes import Axes
+    from matplotlib.figure import Figure
     from PIL.Image import Image
 
-__all__ = ["abbreviate_feature_names", "add_image_in_center", "format_labels", "format_value"]
+_MAX_CLASS_NAME = 40  # longer class names are cut, so that the badge fits
+
+__all__ = [
+    "abbreviate_feature_names",
+    "add_image_in_center",
+    "add_prediction",
+    "format_labels",
+    "format_scaled",
+    "format_value",
+]
 
 
 def format_value(
@@ -107,6 +119,55 @@ def strength_color(
     base = np.array(to_rgba(RED.hex if value >= 0 else BLUE.hex))[:3]
     r, g, b = weight * base + (1 - weight)
     return float(r), float(g), float(b), 1.0
+
+
+def format_scaled(value: float, limit: float) -> str:
+    """Round a value to the scale of a plot, so that all its labels have the same precision.
+
+    Args:
+        value: The value to format.
+        limit: The largest absolute value of the plot; two significant digits of it are kept.
+
+    Returns:
+        The value with a sign and a unicode minus, e.g. ``"+0.64"``, or ``"0"``.
+    """
+    limit = max(abs(limit), 1e-12)
+    decimals = max(0, 1 - int(np.floor(np.log10(limit))))
+    return format_value(value, f"%+.{decimals}f") if round(value, decimals) else "0"
+
+
+Prediction = str | tuple[str, float]
+
+
+def add_prediction(fig: Figure, prediction: Prediction | None) -> None:
+    """Show the predicted class (and its probability) at the top right of a figure.
+
+    Args:
+        fig: The figure.
+        prediction: The name of the class, or the name and its probability. ``None`` shows
+            nothing.
+    """
+    if prediction is None:
+        return
+    name, probability = (prediction, None) if isinstance(prediction, str) else prediction
+    name = str(name)
+    if len(name) > _MAX_CLASS_NAME:
+        name = name[: _MAX_CLASS_NAME - 1] + "\u2026"
+    text = f"predicted class: {name}"
+    if probability is not None:
+        text += f"  ({float(probability):.1%})"
+    fig.text(
+        0.985,
+        0.985,
+        text,
+        ha="right",
+        va="top",
+        fontsize=11,
+        fontweight="bold",
+        color="#333333",
+        bbox={"boxstyle": "round,pad=0.4", "fc": "#f5f5f5", "ec": LINES.hex},
+        gid="prediction",
+    )
 
 
 def player_names(

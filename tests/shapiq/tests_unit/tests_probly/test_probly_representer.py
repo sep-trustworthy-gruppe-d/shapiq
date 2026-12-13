@@ -254,7 +254,7 @@ def test_the_model_keeps_its_training_mode(image) -> None:
 
 
 def test_plots_show_the_prediction(image) -> None:
-    """The predicted class and its mean probability are in the titles of all plots."""
+    """The predicted class and its mean probability are shown at the top right of all plots."""
     model = ViTLogits()
     model.vit.config.id2label = {0: "cat", 1: "dog", 2: "bird"}
     rep = representer(ensemble(model, num_members=2))
@@ -269,12 +269,23 @@ def test_plots_show_the_prediction(image) -> None:
     text = f"prediction: {['cat', 'dog', 'bird'][index]} (p = {probability:.1%})"
     assert explainer.prediction_text() == text
 
+    badge = f"predicted class: {['cat', 'dog', 'bird'][index]}  ({probability:.1%})"
+
+    def shown(fig) -> list[str]:
+        return [t.get_text() for t in fig.texts if t.get_gid() == "prediction"]
+
     fig, _ = explainer.plot(interaction_values, title="mine")
-    assert fig._suptitle.get_text().startswith(f"mine   |   {text}")
-    fig, _ = explainer.plot_network(interaction_values)
-    assert fig._suptitle.get_text() == text
-    fig, _ = explainer.plot_heatmap(explainer.explain_decomposition(image))
-    assert text in fig._suptitle.get_text()
+    assert fig._suptitle.get_text().startswith("mine   |   ")
+    assert shown(fig) == [badge]
+    fig, _ = explainer.plot_network(interaction_values, title="mine")
+    assert fig._suptitle.get_text() == "mine"
+    assert shown(fig) == [badge]
+    fig, axes = explainer.plot_heatmap(explainer.explain_decomposition(image))
+    assert shown(fig) == [badge]
+    assert axes[0].artists  # the regions of the image label the rows and columns
+    for plot in (explainer.plot, explainer.plot_network, explainer.plot_heatmap):
+        fig, _ = plot(interaction_values, show_prediction=False)
+        assert shown(fig) == []
 
 
 def test_class_names_and_other_representations() -> None:

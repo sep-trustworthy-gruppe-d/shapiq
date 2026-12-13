@@ -7,6 +7,8 @@ from typing import Any
 
 import numpy as np
 
+from shapiq.plot.image import _outline, _region_centers
+
 __all__ = ["player_images", "resize_regions"]
 
 _FADE = 0.7  # how much the pixels of other players fade to white in the crop of a player
@@ -50,14 +52,9 @@ def player_images(image: np.ndarray, regions: np.ndarray) -> tuple[Any, list[Any
         label(crop, str(player), (crop.width / 2, crop.height / 2))
         crops.append(crop)
 
-    outline = np.zeros(regions.shape, dtype=bool)  # pixels next to another player
-    outline[:, 1:] |= regions[:, 1:] != regions[:, :-1]
-    outline[1:, :] |= regions[1:, :] != regions[:-1, :]
-    overview = Image.fromarray(np.where(outline[..., None], 255, pixels).astype(np.uint8))
-    ys, xs = np.indices(regions.shape)
-    counts = np.bincount(regions.ravel(), minlength=n_players)
-    centers_x = np.bincount(regions.ravel(), xs.ravel(), n_players) / counts
-    centers_y = np.bincount(regions.ravel(), ys.ravel(), n_players) / counts
+    outline = _outline(regions)[..., None]  # pixels next to another player
+    overview = Image.fromarray(np.where(outline, 255, pixels).astype(np.uint8))
+    centers_x, centers_y, _ = _region_centers(regions, n_players)
     for player in range(n_players):
         label(overview, str(player), (centers_x[player], centers_y[player]))
     return overview, crops
