@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import warnings
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import numpy as np
 
@@ -16,6 +16,7 @@ if TYPE_CHECKING:
 
 _CHANNELS_NDIM = 3  # images are (C, H, W) or (H, W, C); grayscale (H, W) has one dimension less
 _CHANNELS = (1, 3, 4)  # grayscale, RGB, RGBA
+_BLUR = 1 / 20  # the blur of baseline="blur": a Gaussian of this share of the image size
 _SLIC_RETRIES = 20  # SLIC may find fewer superpixels than asked for: then ask for more
 
 __all__ = ["CallableMasker", "FeatureMasker", "ImageMasker", "Masker", "TokenMasker"]
@@ -67,11 +68,12 @@ class ImageMasker(Masker):
     The regions are a ``grid`` (the same for every image size, numbered row by row), patches of a
     ``patch_size`` in pixels, any ``regions`` (the player of every pixel), or ``superpixels`` of
     every explained image (SLIC, needs scikit-image). Images are ``(C, H, W)``, ``(H, W, C)`` or
-    ``(H, W)``; the order of the channels is detected unless ``channels_first`` is set.
+    ``(H, W)``; the order of the channels is detected unless ``channels_first`` is set. Absent
+    regions take a constant ``baseline``, or with ``baseline="blur"`` a blurred copy of the image.
 
     Examples:
         >>> ImageMasker(grid=3)  # 3 x 3 = 9 players; grid=(2, 4) for 2 rows and 4 columns
-        >>> ImageMasker(superpixels=12)  # 12 superpixels of every explained image
+        >>> ImageMasker(superpixels=12, baseline="blur")  # superpixels, absent ones blurred
     """
 
     def __init__(
@@ -81,7 +83,7 @@ class ImageMasker(Masker):
         patch_size: int | tuple[int, int] | None = None,
         regions: np.ndarray | None = None,
         superpixels: int | None = None,
-        baseline: np.ndarray | float = 0.0,
+        baseline: np.ndarray | float | Literal["blur"] = 0.0,
         channels_first: bool | None = None,
     ) -> None:
         """Initialize the masker.
@@ -91,13 +93,19 @@ class ImageMasker(Masker):
             patch_size: Alternatively, the side length of the patches in pixels (or a pair).
             regions: Alternatively, the player ``0, ..., n - 1`` of every pixel ``(height, width)``.
             superpixels: Alternatively, the number of SLIC superpixels of the explained image.
-            baseline: What absent pixels become: a scalar, a value per channel, or an image. ``0``
-                is the mean color of normalized inputs.
+            baseline: What absent pixels become: a scalar, a value per channel, an image, or
+                ``"blur"``: the pixels of a blurred copy of the explained image (a Gaussian with a
+                standard deviation of 1/20 of the image size), which keeps the coarse colors but
+                hides the details. ``0`` is the mean color of normalized inputs.
             channels_first: Whether images are ``(C, H, W)``. ``None`` detects it.
 
         Raises:
-            ValueError: If not exactly one way of regions is given, or a size is below 1.
+            ValueError: If not exactly one way of regions is given, a size is below 1, or the
+                baseline is a string other than ``"blur"``.
         """
+        if isinstance(baseline, str) and baseline != "blur":
+            msg = f"baseline must be a number, an array or 'blur', got {baseline!r}."
+            raise ValueError(msg)
         if sum(option is not None for option in (grid, patch_size, regions, superpixels)) != 1:
             msg = "Pass exactly one of grid, patch_size, regions and superpixels."
             raise ValueError(msg)
@@ -105,11 +113,11 @@ class ImageMasker(Masker):
             msg = f"superpixels must be at least 1, got {superpixels}."
             raise ValueError(msg)
         self.superpixels = superpixels
-        self._segmented: tuple[Any, np.ndarray] | None = None  # (image key, its superpixels)
+        self._per_image: dict[str, tuple[Any, np.ndarray]] = {}  # e.g. the superpixels
         self.grid = None if grid is None else _pair(grid, "grid")
         self.patch_size = None if patch_size is None else _pair(patch_size, "patch_size")
         self.regions = None if regions is None else _check_regions(regions)
-        self.baseline = np.asarray(baseline, dtype=float)
+        self.baseline = baseline if isinstance(baseline, str) else np.asarray(baseline, float)
         self.channels_first = channels_first
 
     def _is_channels_first(self, x: np.ndarray) -> bool:
@@ -147,15 +155,30 @@ class ImageMasker(Masker):
         cols = -(-w // pw)
         return (np.arange(h) // ph)[:, None] * cols + (np.arange(w) // pw)[None, :]
 
-    def _superpixel_regions(self, x: np.ndarray) -> np.ndarray:
-        """The SLIC superpixels of the image, numbered from 0; kept for the last image."""
+    def _of_image(self, name: str, x: np.ndarray, compute: Callable[[], np.ndarray]) -> np.ndarray:
+        """``compute()`` for the image ``x``, kept for the last image (masks reuse it)."""
         key = (x.shape, x.dtype.str, hash(x.tobytes()))
-        if self._segmented is not None and self._segmented[0] == key:
-            return self._segmented[1]
-        if x.ndim == _CHANNELS_NDIM and self._is_channels_first(x):
-            x = np.moveaxis(x, 0, -1)
-        self._segmented = (key, _superpixels(x, cast("int", self.superpixels)))
-        return self._segmented[1]
+        if name not in self._per_image or self._per_image[name][0] != key:
+            self._per_image[name] = (key, compute())
+        return self._per_image[name][1]
+
+    def _superpixel_regions(self, x: np.ndarray) -> np.ndarray:
+        """The SLIC superpixels of the image, numbered from 0."""
+        first = x.ndim == _CHANNELS_NDIM and self._is_channels_first(x)
+        image = np.moveaxis(x, 0, -1) if first else x
+        return self._of_image(
+            "superpixels", x, lambda: _superpixels(image, cast("int", self.superpixels))
+        )
+
+    def _blurred(self, x: np.ndarray) -> np.ndarray:
+        """A blurred copy of the image, for ``baseline="blur"``."""
+        from scipy.ndimage import gaussian_filter
+
+        sigma = _BLUR * max(self._height_width(x))
+        sigmas = [sigma] * x.ndim  # no blur across the channels
+        if x.ndim == _CHANNELS_NDIM:
+            sigmas[0 if self._is_channels_first(x) else -1] = 0.0
+        return self._of_image("blur", x, lambda: gaussian_filter(x.astype(float), sigmas))
 
     def n_players(self, x: Any) -> int:
         """The number of regions."""
@@ -165,14 +188,15 @@ class ImageMasker(Masker):
         """Replace the pixels of absent regions by the baseline."""
         x = np.asarray(x)
         present = np.asarray(coalition, dtype=bool)[self.player_regions(x)]
+        first = x.ndim == _CHANNELS_NDIM and self._is_channels_first(x)
         if x.ndim == _CHANNELS_NDIM:
-            first = self._is_channels_first(x)
             present = present[None] if first else present[..., None]
-            baseline = self.baseline
-            if baseline.ndim == 1 and first:  # a value per channel
-                baseline = baseline[:, None, None]
-            return np.where(present, x, baseline)
-        return np.where(present, x, self.baseline)
+        if isinstance(self.baseline, str):  # "blur": a blurred copy of the image
+            return np.where(present, x, self._blurred(x))
+        baseline = self.baseline
+        if baseline.ndim == 1 and first:  # a value per channel
+            baseline = baseline[:, None, None]
+        return np.where(present, x, baseline)
 
 
 class TokenMasker(ImageMasker):

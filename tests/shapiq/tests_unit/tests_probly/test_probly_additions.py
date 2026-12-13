@@ -322,3 +322,21 @@ def test_warnings_for_few_samples_and_ignored_token_masks(image) -> None:
     explainer = ProblyExplainer(rep, grid=2, mask="tokens", uncertainty="total")
     with pytest.warns(UserWarning, match="ignore 'bool_masked_pos'"):
         explainer.explain(image)
+
+
+def test_blur_baseline(image) -> None:
+    masker = ImageMasker(grid=2, baseline="blur")
+    full = masker.mask(image, np.ones(4, dtype=bool))
+    assert np.array_equal(full, image)
+    none = masker.mask(image, np.zeros(4, dtype=bool))
+    assert none.shape == image.shape
+    assert none.std() < image.std() / 2  # the details are gone
+    assert np.allclose(none.mean(axis=(1, 2)), image.mean(axis=(1, 2)), atol=0.1)  # colors kept
+    left = np.array([True, False, True, False])  # the left half is present
+    half = masker.mask(image, left)
+    assert np.array_equal(half[:, :, : IMAGE_SIZE // 2], image[:, :, : IMAGE_SIZE // 2])
+    assert np.allclose(half[:, :, IMAGE_SIZE // 2 :], none[:, :, IMAGE_SIZE // 2 :])
+    hwc = ImageMasker(grid=2, baseline="blur").mask(np.moveaxis(image, 0, -1), np.zeros(4, bool))
+    assert np.allclose(np.moveaxis(hwc, -1, 0), none)  # no blur across the channels
+    with pytest.raises(ValueError, match="'blur'"):
+        ImageMasker(grid=2, baseline="gray")  # type: ignore[arg-type]
