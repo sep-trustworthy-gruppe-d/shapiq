@@ -8,7 +8,7 @@ from .bar import bar_plot
 from .beeswarm import beeswarm_plot
 from .force import force_plot
 from .heatmap import heatmap_plot
-from .image import image_plot
+from .image import effects_plot, image_plot
 from .network import network_plot
 from .scatter import scatter_plot
 from .scatter_2d import scatter_2d_plot
@@ -32,6 +32,7 @@ __all__ = [
     "scatter_plot",
     "scatter_2d_plot",
     "image_plot",
+    "effects_plot",
     "heatmap_plot",
     # utils
     "abbreviate_feature_names",

@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 
     from .utils import Prediction
 
-__all__ = ["image_plot"]
+__all__ = ["effects_plot", "image_plot"]
 
 _MAX_LABELED_PLAYERS = 16  # the regions are only labeled while the labels stay readable
 _GRAYSCALE_NDIM = 2
@@ -238,10 +238,12 @@ def _draw_effects(
     limit: float,
     value_label: str | None,
     errors: list[float] | None = None,
+    unit: str = "regions",
 ) -> None:
-    """Draw the strongest effects of single regions and of groups of regions as in the bar plot.
+    """Draw the strongest effects of single players and of groups of them as in the bar plot.
 
-    ``errors`` are drawn as error bars, e.g. the spread of the values over several runs.
+    ``errors`` are drawn as error bars, e.g. the spread of the values over several runs. ``unit``
+    names the players in the title, e.g. ``"regions"`` or ``"features"``.
     """
     values = list(effects.values())
     positions = range(len(values))
@@ -288,7 +290,7 @@ def _draw_effects(
     has_groups = any(len(key) > 1 for key in effects)
     ax.set_xlabel(what, fontsize=12)
     ax.set_title(
-        "Strongest effects" + (" (regions and groups A x B)" if has_groups else " (regions)"),
+        f"Strongest effects ({unit}" + (" and groups A x B)" if has_groups else ")"),
         loc="left",
         fontsize=12,
     )
@@ -305,6 +307,82 @@ def _draw_effects(
         ncol=len(handles),
         frameon=False,
     )
+
+
+def _top_effects(
+    interaction_values: InteractionValues,
+    top_k: int,
+    spread: InteractionValues | None = None,
+    focus: int | None = None,
+) -> tuple[dict[tuple[int, ...], float], list[float] | None]:
+    """The ``top_k`` strongest effects (of groups containing ``focus``) and their spread."""
+    n_players = interaction_values.n_players
+    ranked = sorted(
+        (k for k in interaction_values.interaction_lookup if k and (focus is None or focus in k)),
+        key=lambda k: -abs(interaction_values[k]),
+    )
+    effects = {key: float(interaction_values[key]) for key in ranked[:top_k]}
+    if spread is None:
+        return effects, None
+    if spread.n_players != n_players:
+        msg = f"spread has {spread.n_players} players, but the explanation has {n_players}."
+        raise ValueError(msg)
+    return effects, [abs(float(spread[key])) for key in effects]
+
+
+def effects_plot(
+    interaction_values: InteractionValues,
+    *,
+    feature_names: Sequence[str] | Mapping[int, str] | None = None,
+    top_k: int = 10,
+    title: str | None = None,
+    value_label: str | None = None,
+    prediction: Prediction | None = None,
+    spread: InteractionValues | None = None,
+    show: bool = False,
+) -> tuple[Figure, Axes] | None:
+    """Plot the strongest effects of features and groups of features, e.g. of a table.
+
+    It is the right half of :func:`image_plot` for players without an image: the ``top_k``
+    strongest values as bars, red positive and blue negative, optionally with error bars.
+
+    Args:
+        interaction_values: The explanation.
+        feature_names: The names of the features (list, array or dict), else the player indices.
+        top_k: The number of effects shown. Defaults to ``10``.
+        title: A headline; the index and the baseline value are appended.
+        value_label: What the values explain, e.g. ``"uncertainty"``, for the axis and legend.
+        prediction: The predicted class, shown at the top right: a name or ``(name, probability)``.
+        spread: The uncertainty of every value, drawn as error bars.
+        show: Whether to show the plot. Defaults to ``False``.
+
+    Returns:
+        The figure and the axis if ``show`` is ``False``, otherwise ``None``.
+
+    Raises:
+        ValueError: If ``spread`` has other players.
+
+    Example:
+        >>> fig, ax = effects_plot(iv, feature_names=X.columns, value_label="uncertainty")
+    """
+    names = player_names(feature_names, interaction_values.n_players)
+    effects, errors = _top_effects(interaction_values, top_k, spread)
+    limit = max([*map(abs, effects.values()), 1e-12])
+    fig, ax = plt.subplots(figsize=(9, 1.8 + 0.45 * max(len(effects), 1)))
+    _draw_effects(ax, effects, names, limit, value_label, errors, unit="features")
+    headline = f"{title}   |   " if title else ""
+    fig.suptitle(
+        f"{headline}{interaction_values.index}, baseline value: {interaction_values.baseline_value:.4g}",
+        x=0.02,
+        ha="left",
+        fontsize=12,
+    )
+    fig.tight_layout()
+    add_prediction(fig, prediction)
+    if not show:
+        return fig, ax
+    plt.show()
+    return None
 
 
 def image_plot(
@@ -386,17 +464,7 @@ def image_plot(
             raise ValueError(msg)
         pairs = {k: v for k, v in pairs.items() if focus in k}
 
-    ranked = sorted(
-        (k for k in interaction_values.interaction_lookup if k and (focus is None or focus in k)),
-        key=lambda k: -abs(interaction_values[k]),
-    )
-    effects = {key: float(interaction_values[key]) for key in ranked[:top_k]}
-    errors = None
-    if spread is not None:
-        if spread.n_players != n_players:
-            msg = f"spread has {spread.n_players} players, but the explanation has {n_players}."
-            raise ValueError(msg)
-        errors = [abs(float(spread[key])) for key in effects]
+    effects, errors = _top_effects(interaction_values, top_k, spread, focus)
     lines = dict(sorted(pairs.items(), key=lambda kv: -abs(kv[1]))[:interactions])
     what = "interaction value" if value_label is None else f"effect on {value_label}"
     if focus is None:

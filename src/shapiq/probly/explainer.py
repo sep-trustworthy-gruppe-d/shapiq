@@ -46,7 +46,8 @@ class ProblyExplainer(Explainer):
         >>> rep = representer(dropout(vit, p=0.1, shared_mask=True), num_samples=8)
         >>> explainer = ProblyExplainer(rep, grid=3, index="k-SII", max_order=2)  # 3 x 3 regions
         >>> explainer.plot(explainer.explain(pixel_values), photo)
-        >>> ProblyExplainer(rep, data=X_background)  # tables need background data
+        >>> explainer = ProblyExplainer(rep, data=X_background)  # tables need background data
+        >>> explainer.plot(explainer.explain(x))  # the strongest features, named by the columns
     """
 
     def __init__(
@@ -70,6 +71,7 @@ class ProblyExplainer(Explainer):
         seed: int | None = 0,
         target_class: int | None = None,
         class_names: Sequence[str] | Mapping[int, str] | None = None,
+        feature_names: Sequence[str] | None = None,
         random_state: int | None = None,
         verbose: bool = False,
     ) -> None:
@@ -105,6 +107,8 @@ class ProblyExplainer(Explainer):
                 predicted class.
             class_names: The class names for the plots, else ``config.id2label`` of transformers
                 models, else the class index.
+            feature_names: Tables: the names of the columns for the plots. Defaults to the columns
+                of ``data`` if it is a ``pandas.DataFrame``, else the column index.
             random_state: The seed of the approximator, i.e. which coalitions it samples.
             verbose: Whether to show a progress bar.
 
@@ -157,6 +161,9 @@ class ProblyExplainer(Explainer):
         self._random_state = random_state
         self._task = task
         self._class_names = class_names if class_names is not None else _id2label(model)
+        if feature_names is None and hasattr(data, "columns"):  # a pandas DataFrame
+            feature_names = data.columns
+        self.feature_names = None if feature_names is None else [str(n) for n in feature_names]
         self._prediction: tuple[int, float] | None = None
         self._predicted = False
         self._tokens_checked = False
@@ -410,7 +417,7 @@ class ProblyExplainer(Explainer):
         """Return the image to draw (default: the explained input) and the player of its pixels."""
         masker = self._game.masker
         if not isinstance(masker, ImageMasker):
-            msg = "plot and plot_network need images, i.e. an ImageMasker (grid, patch_size, ...)."
+            msg = "An image needs an ImageMasker (grid, patch_size, ...)."
             raise TypeError(msg)
         x = np.asarray(self.imputer.x, dtype=float)
         regions = masker.player_regions(x)
@@ -433,22 +440,30 @@ class ProblyExplainer(Explainer):
     ) -> Any:
         """Plot the effects of the regions over the image (:func:`~shapiq.plot.image_plot`).
 
+        Without images (e.g. tables) it plots the strongest effects of the features as bars
+        (:func:`~shapiq.plot.effects_plot`), named by :attr:`feature_names`.
+
         Args:
             interaction_values: The result of :meth:`explain`.
             image: The image to draw, of any size (e.g. the original photo). Defaults to the
                 explained input.
             show_prediction: Whether to show the predicted class at the top right.
-            **kwargs: Passed to ``image_plot``, e.g. ``top_k``, ``title``, ``interactions``,
-                ``focus`` or the ``spread`` of :meth:`explain_over_seeds`.
+            **kwargs: Passed to ``image_plot`` or ``effects_plot``, e.g. ``top_k``, ``title``,
+                ``interactions``, ``focus`` or the ``spread`` of :meth:`explain_over_seeds`.
 
         Returns:
-            The figure and the two axes of the plot.
+            The figure and the axes of the plot.
         """
-        from shapiq.plot.image import image_plot
+        from shapiq.plot.image import effects_plot, image_plot
 
-        image, regions = self._image_and_regions(image)
+        table = not isinstance(self._game.masker, ImageMasker) and image is None
+        if not table:
+            image, regions = self._image_and_regions(image)
         kwargs.setdefault("value_label", self._value_label())
         kwargs.setdefault("prediction", self._shown_prediction(show_prediction))
+        if table:
+            kwargs.setdefault("feature_names", self.feature_names)
+            return effects_plot(interaction_values, **kwargs)
         return image_plot(interaction_values, image, regions=regions, **kwargs)
 
     def plot_network(
@@ -462,6 +477,8 @@ class ProblyExplainer(Explainer):
         **kwargs: Any,
     ) -> Any:
         """Draw the network plot with the numbered regions of the image (needs ``max_order=2``).
+
+        Without images (e.g. tables) the nodes are named by :attr:`feature_names`.
 
         Args:
             interaction_values: The result of :meth:`explain`.
@@ -478,10 +495,12 @@ class ProblyExplainer(Explainer):
 
         from shapiq.plot.utils import add_prediction
 
-        overview, crops = player_images(*self._image_and_regions(image))
-        fig, ax = interaction_values.plot_network(
-            center_image=overview, feature_image_patches=crops, show=False, **kwargs
-        )
+        if not isinstance(self._game.masker, ImageMasker) and image is None:
+            kwargs.setdefault("feature_names", self.feature_names)
+        else:
+            overview, crops = player_images(*self._image_and_regions(image))
+            kwargs.update(center_image=overview, feature_image_patches=crops)
+        fig, ax = interaction_values.plot_network(show=False, **kwargs)
         if title:
             fig.suptitle(title, x=0.02, ha="left", fontsize=12)
         add_prediction(fig, self._shown_prediction(show_prediction))
@@ -501,7 +520,8 @@ class ProblyExplainer(Explainer):
     ) -> Any:
         """Draw the heatmap (:func:`~shapiq.plot.heatmap_plot`), e.g. of a decomposition.
 
-        For images, the crops of the regions label the rows and columns.
+        For images, the crops of the regions label the rows and columns, else
+        :attr:`feature_names`.
 
         Args:
             interaction_values: The result of :meth:`explain` or :meth:`explain_decomposition`.
@@ -522,6 +542,8 @@ class ProblyExplainer(Explainer):
         named = "feature_images" in kwargs or "feature_names" in kwargs
         if not named and isinstance(self._game.masker, ImageMasker):
             kwargs["feature_images"] = player_images(*self._image_and_regions(image))[1]
+        elif not named:
+            kwargs["feature_names"] = self.feature_names
         return heatmap_plot(interaction_values, title=title, **kwargs)
 
 

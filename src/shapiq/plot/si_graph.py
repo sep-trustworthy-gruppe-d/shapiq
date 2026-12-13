@@ -16,6 +16,9 @@ from ._config import get_color
 from .utils import add_image_in_center
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+    from typing import Any
+
     from matplotlib.axes import Axes
     from matplotlib.figure import Figure
     from matplotlib.legend import Legend
@@ -43,7 +46,7 @@ def si_graph_plot(
     size_factor: float = 1.0,
     node_size_scaling: float = 1.0,
     min_max_interactions: tuple[float, float] | None = None,
-    feature_names: list | dict | None = None,
+    feature_names: Sequence[Any] | Mapping[int, Any] | None = None,
     graph: list[tuple] | nx.Graph | None = None,
     plot_original_nodes: bool = False,
     plot_explanation: bool = True,
@@ -97,8 +100,8 @@ def si_graph_plot(
             interactions as a tuple ``(min, max)``. If ``None``, the minimum and maximum interaction
             values are used. Defaults to ``None``.
 
-        feature_names: The feature names used for plotting. List/dict mapping index of the player as
-            index/key to name. If no feature names are provided, the feature indices are used
+        feature_names: The feature names used for plotting. A sequence (list, array) or a dict
+            mapping the index of the player to its name. If no feature names are provided, the feature indices are used
             instead. Defaults to ``None``.
 
         graph: The underlying graph structure as a list of edge tuples or a networkx graph. If a
@@ -155,11 +158,11 @@ def si_graph_plot(
     normal_node_size = NORMAL_NODE_SIZE * node_size_scaling
     base_size = BASE_SIZE * node_size_scaling
 
-    label_mapping = None
-    if isinstance(feature_names, list):
-        label_mapping = {i: feature_names[i] for i in range(len(feature_names))}
-    else:
-        label_mapping = feature_names
+    label_mapping = None  # any sequence (list, tuple, array) or a dict of some players
+    if feature_names is not None:
+        label_mapping = (
+            feature_names if hasattr(feature_names, "items") else dict(enumerate(feature_names))
+        )
 
     player_ids = {
         interaction[0]

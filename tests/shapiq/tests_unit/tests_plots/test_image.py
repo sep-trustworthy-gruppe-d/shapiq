@@ -150,3 +150,24 @@ def test_spread_draws_error_bars(image) -> None:
     assert len(plain.get_legend().get_texts()) == 2
     with pytest.raises(ValueError, match="spread has 4 players"):
         image_plot(iv, image, grid=3, spread=make_values(4))
+
+
+def test_effects_plot_and_network_with_array_names() -> None:
+    """The bar plot of tables, and the network plot takes names as an array."""
+    from shapiq.plot import effects_plot, network_plot
+
+    iv = InteractionValues(
+        values=np.array([0.0, 0.3, -0.2, 0.1, 0.05]),
+        index="k-SII",
+        max_order=2,
+        min_order=0,
+        n_players=3,
+        interaction_lookup={(): 0, (0,): 1, (1,): 2, (2,): 3, (0, 1): 4},
+        baseline_value=0.0,
+    )
+    names = np.array(["a", "b", "c"])
+    _, ax = effects_plot(iv, feature_names=names, top_k=3, prediction=("cat", 0.9))
+    assert [t.get_text() for t in ax.get_yticklabels()] == ["a", "b", "c"]
+    _, ax = network_plot(iv, feature_names=names)
+    assert {"a", "b", "c"} <= {text.get_text() for text in ax.texts}
+    plt.close("all")

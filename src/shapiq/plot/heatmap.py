@@ -351,8 +351,15 @@ def heatmap_plot(
 
     if ax is None:
         size = min(max(3.5, 0.5 * n_shown + 1.5), 11.0)
-        width = (size + (0.3 if triangle else 1.8)) * len(panels)
-        fig, axes = plt.subplots(1, len(panels), figsize=figsize or (width, size), squeeze=False)
+        names_width = 0.075 * max(map(len, labels), default=0)  # the names beside the rows
+        width = (size + (0.3 if triangle else 1.8) + names_width) * len(panels)
+        fig, axes = plt.subplots(
+            1,
+            len(panels),
+            figsize=figsize or (width, size),
+            squeeze=False,
+            gridspec_kw={"wspace": max(0.2, (names_width + 0.4) / size)},
+        )
         axes = list(axes[0])
     else:
         fig, axes = cast("Figure", ax.get_figure()), [ax]

@@ -115,7 +115,7 @@ def test_plot_needs_image_players() -> None:
     rep = representer(ensemble(ViTLogits(), num_members=2))
     explainer = ProblyExplainer(rep, masker=CallableMasker(2, lambda x, c: x))
     with pytest.raises(TypeError, match="ImageMasker"):
-        explainer.plot(None)
+        explainer.plot(None, np.zeros((4, 4)))
 
 
 class TokenRepresenter(Representer):

@@ -283,3 +283,34 @@ def test_a_coalition_asked_twice_is_predicted_once() -> None:
     calls = model.n_predicted
     imputer.value_function(coalitions)
     assert model.n_predicted == calls + 1  # three requests, one prediction
+
+
+def test_tables_are_named_and_plotted() -> None:
+    """Column names come from a DataFrame and label the bar, network and heatmap plots."""
+    import matplotlib as mpl
+
+    mpl.use("Agg")
+    import matplotlib.pyplot as plt
+    import pandas as pd
+
+    columns = ["age", "income", "height", "weight"]
+    data = pd.DataFrame(np.random.default_rng(1).normal(size=(20, N_FEATURES)), columns=columns)
+    explainer = ProblyExplainer(
+        LinearEnsemble(), data=data, seed=None, index="k-SII", max_order=2, approximator="exact"
+    )
+    assert explainer.feature_names == columns
+    mean, spread = explainer.explain_over_seeds(data.to_numpy()[0], seeds=[0, 1])
+
+    fig, ax = explainer.plot(mean, spread=spread, top_k=5)
+    labels = [label.get_text() for label in ax.get_yticklabels()]
+    assert len(labels) == 5
+    assert set(" x ".join(labels).split(" x ")) <= set(columns)
+    assert "features" in ax.get_title(loc="left")
+    fig, ax = explainer.plot_network(mean)
+    assert {text.get_text() for text in ax.texts} & set(columns)
+    fig, _ = explainer.plot_heatmap(mean)
+    shown = {label.get_text() for axis in fig.axes for label in axis.get_xticklabels()}
+    assert set(columns) <= shown
+    renamed = ProblyExplainer(LinearEnsemble(), data=data, feature_names=list("abcd"), seed=None)
+    assert renamed.feature_names == list("abcd")
+    plt.close("all")
