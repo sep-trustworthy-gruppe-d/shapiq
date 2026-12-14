@@ -19,9 +19,9 @@
 <text x="126" y="172" class="f">+ Tabelle der Shapley-Werte im Terminal</text>
 <text x="126" y="190" class="f">(nur lokal: git ignoriert output/)</text>
 <rect x="110" y="260" width="460" height="78" rx="8" fill="#ffffff" stroke="#2563eb" stroke-width="2"/>
-<text x="126" y="285" class="t">explain_cat.py (Start)</text>
-<text x="126" y="306" class="f">Neue Ausgabe, im Repo-Root:</text>
-<text x="126" y="324" class="f">uv run python examples/probly_uncertainty/explain_cat.py</text>
+<text x="126" y="285" class="t">user_input_cat_example.py (Start)</text>
+<text x="126" y="306" class="f">User-Eingabe (Bild, Modell, Setup, Spieler) · starten im Repo-Root:</text>
+<text x="126" y="324" class="f">uv run python examples/probly_uncertainty/user_input_cat_example.py</text>
 <rect x="110" y="394" width="460" height="60" rx="8" fill="#ffffff" stroke="#2563eb" stroke-width="2"/>
 <text x="126" y="419" class="t">ExactComputer</text>
 <text x="126" y="440" class="f">src/shapiq/game_theory/exact.py:119</text>

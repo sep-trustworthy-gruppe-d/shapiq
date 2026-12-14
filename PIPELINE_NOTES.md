@@ -32,15 +32,16 @@ Maske [300](src/shapiq_games/probly_uncertainty.py#L300) ·
 `LogitsViT` [392](src/shapiq_games/probly_uncertainty.py#L392) ·
 `forward` [399](src/shapiq_games/probly_uncertainty.py#L399)
 
-**[examples/probly_uncertainty/explain_cat.py](examples/probly_uncertainty/explain_cat.py)**
+**[examples/probly_uncertainty/user_input_cat_example.py](examples/probly_uncertainty/user_input_cat_example.py)**
 
-`load_cat` [62](examples/probly_uncertainty/explain_cat.py#L62) ·
-`build_predictor` [70](examples/probly_uncertainty/explain_cat.py#L70) ·
-`vit_for_probly(model)` [79](examples/probly_uncertainty/explain_cat.py#L79) ·
-`method.dropout` [81](examples/probly_uncertainty/explain_cat.py#L81) ·
-`representer(…)` [82](examples/probly_uncertainty/explain_cat.py#L82) ·
-`explain` [90](examples/probly_uncertainty/explain_cat.py#L90) ·
-`ExactComputer(…)` [97](examples/probly_uncertainty/explain_cat.py#L97)
+User-Eingabe (Konstanten) [47](examples/probly_uncertainty/user_input_cat_example.py#L47) ·
+`load_cat` [77](examples/probly_uncertainty/user_input_cat_example.py#L77) ·
+`build_predictor` [85](examples/probly_uncertainty/user_input_cat_example.py#L85) ·
+`vit_for_probly(model)` [94](examples/probly_uncertainty/user_input_cat_example.py#L94) ·
+`method.dropout` [96](examples/probly_uncertainty/user_input_cat_example.py#L96) ·
+`representer(…)` [97](examples/probly_uncertainty/user_input_cat_example.py#L97) ·
+`explain` [105](examples/probly_uncertainty/user_input_cat_example.py#L105) ·
+`ExactComputer(…)` [112](examples/probly_uncertainty/user_input_cat_example.py#L112)
 
 **[examples/probly_uncertainty/README.md](examples/probly_uncertainty/README.md)**
 

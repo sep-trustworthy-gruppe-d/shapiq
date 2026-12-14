@@ -1,10 +1,11 @@
 # Explaining the uncertainty of MC dropout on a photo of a cat
 
-`explain_cat.py` explains the predictive uncertainty of a vision transformer with Monte Carlo
-(MC) dropout on one photo, with the game `ProblyUncertaintyGame` from
-`shapiq_games.probly_uncertainty`. The user builds the probly representer that draws the
-members; `RepresenterPredictor` connects it to the game. How to build the representer is
-described below.
+`user_input_cat_example.py` is the user input of the example: what a user of the game writes.
+Its constants at the top set the image, the model, the uncertainty setup, and what is explained,
+and `build_predictor` builds the probly representer from them. The script explains the
+predictive uncertainty of a vision transformer with Monte Carlo (MC) dropout on one photo, with
+the game `ProblyUncertaintyGame` from `shapiq_games.probly_uncertainty`; `RepresenterPredictor`
+connects the user's representer to the game. How to build the representer is described below.
 
 This folder is not part of the example gallery: it is not listed in `EXAMPLE_GROUPS` in
 `docs/source/conf.py`, and the script's name does not start with `plot_`, so the docs build
@@ -15,7 +16,7 @@ never runs it (it downloads a model and runs for about a minute on a CPU).
 ```bash
 uv sync --all-extras --group test --group lint
 uv pip install "probly==0.9.1"   # probly is not in pyproject.toml yet
-uv run python examples/probly_uncertainty/explain_cat.py
+uv run python examples/probly_uncertainty/user_input_cat_example.py
 ```
 
 The first run downloads `google/vit-base-patch32-384` (about 350 MB). The image is

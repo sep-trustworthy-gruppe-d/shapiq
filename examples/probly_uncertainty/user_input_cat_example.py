@@ -1,5 +1,9 @@
 """Explain the uncertainty of a vision transformer with Monte Carlo dropout on a photo of a cat.
 
+This file is what a user of the game writes: the user input. The constants at the top set the
+image, the model, the uncertainty setup, and what is explained; :func:`build_predictor` builds
+the probly representer from them and hands it to :class:`RepresenterPredictor`.
+
 The script builds the members as a user of the game does: :func:`vit_for_probly` prepares a copy
 of a Hugging Face vision transformer, probly inserts shared-mask dropout and builds the
 representer, and :class:`RepresenterPredictor` hides the patches of absent players. It explains
@@ -12,7 +16,7 @@ heatmap of the Shapley values. The first run downloads the model (about 350 MB).
 
 Run it from the repository root::
 
-    uv run python examples/probly_uncertainty/explain_cat.py
+    uv run python examples/probly_uncertainty/user_input_cat_example.py
 """
 
 from __future__ import annotations
@@ -40,19 +44,30 @@ from shapiq_games.vision._regions import token_players
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-P = 0.1  # dropout probability, as in the group's notebook
-NUM_SAMPLES = 8  # members, as in the group's notebook
-SEED = 0
-BATCH_SIZE = 16
+# --- User input -------------------------------------------------------------------------------
+# Diagram: layer 1 "Der User gibt rein", one block per box.
+
+# Image: the cat photo from scikit-image (see load_cat), cropped to a square
+CROP = 300  # side of the square crop from the middle of the 300 x 451 photo
+
+# Model: a pretrained vision transformer
 MODEL_ID = "google/vit-base-patch32-384"  # 384 x 384 pixels in 32 x 32 patches
 PATCH_SIDE = 12  # a 12 x 12 patch grid
+
+# Uncertainty setup: Monte Carlo dropout
+P = 0.1  # dropout probability, as in the group's notebook
+NUM_SAMPLES = 8  # members, as in the group's notebook
+SEED = 0  # picks the members' dropout masks
+BATCH_SIZE = 16  # coalitions per forward pass
+
+# What is explained: the players and the uncertainty measures (one game per measure)
 GRID = 2  # 2 x 2 players: the quadrants
 N_PLAYERS = GRID * GRID
 PATCH_PLAYERS = token_players(PATCH_SIDE, GRID, GRID)  # the player of every patch, (12, 12)
-CROP = 300  # side of the square crop from the middle of the 300 x 451 photo
-
-QUADRANTS = ("top left", "top right", "bottom left", "bottom right")  # players 0 to 3
 UNCERTAINTIES = {"total": "TU", "aleatoric": "AU", "epistemic": "EU"}
+
+# --- Output ------------------------------------------------------------------------------------
+QUADRANTS = ("top left", "top right", "bottom left", "bottom right")  # players 0 to 3
 OUTPUT = Path(__file__).parent / "output"
 
 # blue = lowers the uncertainty, gray = no effect, red = raises it
@@ -234,7 +249,7 @@ def save_heatmap(image: np.ndarray, regions: np.ndarray, variants: list[dict], p
 
 def main() -> None:
     """Explain the members, print the results, and save the two images."""
-    # Diagram: box "explain_cat.py (Start)", the top of the call chain
+    # Diagram: box "user_input_cat_example.py (Start)", the top of the call chain
     image = load_cat()
     variants = [run("MC dropout", build_predictor, image)]
 
