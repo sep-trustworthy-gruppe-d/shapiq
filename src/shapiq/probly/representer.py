@@ -183,7 +183,8 @@ def representer_predict_samples(representer: Any, seed: int | None = 0) -> Calla
     def to_tensor(a: Any) -> Any:
         if not modules or not isinstance(a, np.ndarray):  # no torch model: inputs as they are
             return a
-        tensor = torch.as_tensor(a)  # convert on the CPU: e.g. MPS has no float64
+        # on the CPU (e.g. MPS has no float64); torch needs writable arrays, pandas' may be not
+        tensor = torch.as_tensor(a if a.flags.writeable else a.copy())
         device = weight.device if weight is not None else "cpu"  # now: the model may have moved
         if not tensor.is_floating_point():
             return tensor.to(device)

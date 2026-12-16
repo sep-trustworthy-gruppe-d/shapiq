@@ -174,6 +174,19 @@ def _calibrated(method):
     return calibrate(model, 0.1, data[1], data[0])
 
 
+def _swag():
+    """A SWAG model with weight snapshots, as collected along the training."""
+    from probly.method.swag import collect_swag, swag
+
+    model = swag(_small_cnn())
+    for _ in range(3):
+        with torch.no_grad():
+            for parameter in model.parameters():
+                parameter.add_(0.05 * torch.randn_like(parameter))
+        collect_swag(model)
+    return model
+
+
 # The pipeline of probly: choose a method, then ``representer(model, ...)``. Every kind of
 # representer it returns is explained: a Sampler, an IterableSampler, a DummyRepresenter, ...
 METHODS = {
@@ -198,6 +211,10 @@ METHODS = {
         {},
     ),
     "conformal": (lambda: _calibrated(probly.method.conformal_total_variation), {}),
+    "masksembles": (lambda: probly.method.masksembles(_small_cnn(), num_masks=4), {}),
+    "batchensemble": (lambda: probly.method.batchensemble(_small_cnn(), num_members=3), {}),
+    "subensemble": (lambda: probly.method.subensemble(_small_cnn(), num_heads=3), {}),
+    "swag": (_swag, {"num_samples": 3}),
 }
 
 

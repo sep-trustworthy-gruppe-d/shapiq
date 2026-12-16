@@ -15,7 +15,7 @@ import numpy as np
 from matplotlib.transforms import ScaledTranslation
 
 from ._config import BLUE, RED
-from .utils import abbreviate_feature_names, format_labels, format_value
+from .utils import abbreviate_feature_names, format_labels, format_value, free_figure
 
 if TYPE_CHECKING:
     from matplotlib.axes import Axes
@@ -73,6 +73,7 @@ def _draw_waterfall_plot(
     loc = base_values + values.sum()
     yticklabels = ["" for _ in range(num_features + 1)]
 
+    free_figure()
     # size the plot based on how many features we are plotting
     plt.gcf().set_size_inches(8, num_features * row_height + 3.5)
 

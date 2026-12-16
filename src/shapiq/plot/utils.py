@@ -12,6 +12,7 @@ if TYPE_CHECKING:
 from copy import deepcopy
 from typing import TYPE_CHECKING
 
+import matplotlib.pyplot as plt
 import numpy as np
 
 from shapiq.interaction_values import InteractionValues, InteractionValuesBatch
@@ -32,6 +33,7 @@ __all__ = [
     "format_labels",
     "format_scaled",
     "format_value",
+    "free_figure",
 ]
 
 
@@ -168,6 +170,12 @@ def add_prediction(fig: Figure, prediction: Prediction | None) -> None:
         bbox={"boxstyle": "round,pad=0.4", "fc": "#f5f5f5", "ec": LINES.hex},
         gid="prediction",
     )
+
+
+def free_figure() -> None:
+    """Start a new figure if the current one already holds a plot, so it is not drawn over."""
+    if plt.get_fignums() and plt.gcf().axes:
+        plt.figure()
 
 
 def player_names(

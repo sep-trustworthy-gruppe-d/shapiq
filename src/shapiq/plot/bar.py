@@ -16,7 +16,7 @@ import numpy as np
 from shapiq.interaction_values import InteractionValues, aggregate_interaction_values
 
 from ._config import BLUE, RED
-from .utils import abbreviate_feature_names, format_labels, format_value
+from .utils import abbreviate_feature_names, format_labels, format_value, free_figure
 
 if TYPE_CHECKING:
     from matplotlib.axes import Axes
@@ -77,6 +77,7 @@ def _bar(
 
     # create a figure if one was not provided
     if ax is None:
+        free_figure()
         ax = plt.gca()
         # only modify the figure size if ax was not passed in
         # compute our figure size based on how many features we are showing

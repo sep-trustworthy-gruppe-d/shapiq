@@ -12,7 +12,7 @@ import numpy as np
 from shapiq.plot.image import _grid_regions  # the grid of image_plot, so both agree
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
 _CHANNELS_NDIM = 3  # images are (C, H, W) or (H, W, C); grayscale (H, W) has one dimension less
 _CHANNELS = (1, 3, 4)  # grayscale, RGB, RGBA
@@ -47,19 +47,31 @@ class Masker(ABC):
 
 
 class FeatureMasker(Masker):
-    """Tabular rows: absent features take a baseline value (e.g. the feature means)."""
+    """Tabular rows: absent features take a baseline value (e.g. the feature means).
 
-    def __init__(self, baseline: np.ndarray | float = 0.0) -> None:
-        """Initialize with a scalar or a vector of shape ``(n_features,)``."""
+    Every feature is a player, or ``groups`` gives the player of every feature, e.g. one player
+    for the one-hot columns of a category: ``groups=[0, 1, 1, 1, 2]``.
+    """
+
+    def __init__(
+        self, baseline: np.ndarray | float = 0.0, groups: Sequence[int] | None = None
+    ) -> None:
+        """Initialize with a scalar or a vector of shape ``(n_features,)``, and the groups."""
         self.baseline = np.asarray(baseline, dtype=float)
+        self.groups = (
+            None if groups is None else _check_regions(np.asarray(groups), "groups", ndim=1)
+        )
 
     def n_players(self, x: np.ndarray) -> int:
-        """Every feature is a player."""
-        return int(np.asarray(x).size)
+        """Every feature, or every group, is a player."""
+        if self.groups is None:
+            return int(np.asarray(x).size)
+        return int(self.groups.max()) + 1
 
     def mask(self, x: np.ndarray, coalition: np.ndarray) -> np.ndarray:
         """Replace the absent features by the baseline."""
-        return np.where(coalition, np.asarray(x).reshape(-1), self.baseline)
+        present = coalition if self.groups is None else coalition[self.groups]
+        return np.where(present, np.asarray(x).reshape(-1), self.baseline)
 
 
 class ImageMasker(Masker):
@@ -346,16 +358,17 @@ def _pair(value: int | tuple[int, int], name: str) -> tuple[int, int]:
     return int(pair[0]), int(pair[1])
 
 
-def _check_regions(regions: np.ndarray) -> np.ndarray:
+def _check_regions(regions: np.ndarray, name: str = "regions", ndim: int = 2) -> np.ndarray:
     """Return the regions as ints after checking that they use every player ``0, ..., n - 1``."""
     regions = np.asarray(regions)
     labels = np.unique(regions)
     if (
-        regions.ndim != _CHANNELS_NDIM - 1
+        regions.ndim != ndim
         or not np.issubdtype(regions.dtype, np.integer)
         or not np.array_equal(labels, np.arange(len(labels)))
     ):
-        msg = "regions must be an int array (height, width) using every player 0, ..., n - 1."
+        shape = "(height, width)" if ndim == _CHANNELS_NDIM - 1 else "(n_features,)"
+        msg = f"{name} must be an int array {shape} using every player 0, ..., n - 1."
         raise ValueError(msg)
     return regions.astype(int)
 

@@ -16,7 +16,7 @@ import numpy as np
 import pandas as pd
 from matplotlib.patches import Rectangle
 
-from .utils import _as_batch, abbreviate_feature_names
+from .utils import _as_batch, abbreviate_feature_names, free_figure
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -240,6 +240,7 @@ def beeswarm_plot(
                 for interaction in interactions_to_plot
             ]
         )
+        free_figure()
         ax = plt.gca()
         fig = plt.gcf()
         fig.set_size_inches(fig_width, fig_height)

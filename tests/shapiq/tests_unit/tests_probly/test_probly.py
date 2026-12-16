@@ -314,3 +314,55 @@ def test_tables_are_named_and_plotted() -> None:
     renamed = ProblyExplainer(LinearEnsemble(), data=data, feature_names=list("abcd"), seed=None)
     assert renamed.feature_names == list("abcd")
     plt.close("all")
+
+
+def test_groups_of_columns_are_one_player() -> None:
+    """Grouped columns (e.g. one-hot) are one player; the values still add up exactly."""
+    import pandas as pd
+
+    data = pd.DataFrame(
+        np.random.default_rng(1).normal(size=(20, N_FEATURES)), columns=list("abcd")
+    )
+    explainer = ProblyExplainer(
+        LinearEnsemble(), data=data, groups={"bc": ["b", "c"]}, approximator="exact", seed=None
+    )
+    assert explainer.feature_names == ["a", "bc", "d"]
+    iv = explainer.explain(data.iloc[0])  # a row of the DataFrame
+    full = uncertainty(predict_samples(data.to_numpy()[:1]), "epistemic")[0]
+    assert iv.n_players == 3
+    assert iv.values.sum() == pytest.approx(full)  # noqa: PD011 (no DataFrame)
+    ivs = explainer.explain_X(data.iloc[:2])
+    assert [iv.n_players for iv in ivs] == [3, 3]
+    with pytest.raises(ValueError, match="unknown columns"):
+        ProblyExplainer(LinearEnsemble(), data=data, groups={"x": ["b", "typo"]})
+    with pytest.raises(ValueError, match="groups must be"):
+        FeatureMasker(groups=[0, 2, 2, 3])  # player 1 is missing
+
+
+def test_waterfall_starts_a_new_figure_after_another_plot() -> None:
+    import matplotlib as mpl
+
+    mpl.use("Agg")
+    import matplotlib.pyplot as plt
+
+    explainer = make_explainer(LinearEnsemble(), approximator="exact")
+    iv = explainer.explain(np.ones(N_FEATURES))
+    heatmap, _ = explainer.plot_heatmap(iv)
+    waterfall = iv.plot_waterfall(feature_names=list("abcd"), show=False)
+    assert waterfall.get_figure() is not heatmap  # not drawn over the heatmap
+    plt.close("all")
+
+
+def test_bar_plot_starts_a_new_figure_after_another_plot() -> None:
+    import matplotlib as mpl
+
+    mpl.use("Agg")
+    import matplotlib.pyplot as plt
+
+    from shapiq.plot import bar_plot
+
+    explainer = make_explainer(LinearEnsemble(), approximator="exact")
+    rows = np.ones((2, N_FEATURES))
+    heatmap, _ = explainer.plot_heatmap(explainer.explain(rows[0]))
+    assert bar_plot(explainer.explain_X(rows)).get_figure() is not heatmap
+    plt.close("all")

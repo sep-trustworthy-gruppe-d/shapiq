@@ -192,6 +192,24 @@ fsii_values.plot_force()               # plot the force plot
   <img width="800px" src="https://raw.githubusercontent.com/mmschlk/shapiq/main/docs/source/_static/images/fsii_tabpfn_force_plot_example.png" alt="Force Plot of FSII values">
 </p>
 
+### Explain the uncertainty of a model
+
+``shapiq.probly`` explains which features, image regions or table columns make a model *uncertain*.
+The model is made uncertainty-aware with [``probly``](https://github.com/pwhofman/probly) (e.g. Monte
+Carlo dropout or an ensemble), and the Shapley values and interactions split its total, aleatoric and
+epistemic uncertainty among the players (``pip install 'shapiq[probly]'``).
+
+```python
+from probly.method import dropout
+from probly.representer import representer
+from shapiq.probly import ProblyExplainer
+
+rep = representer(dropout(model, p=0.2, shared_mask=True), num_samples=32)
+explainer = ProblyExplainer(rep, data=X_train, index="k-SII", max_order=2)  # or grid=3 for images
+values = explainer.explain(x)                       # the epistemic uncertainty by default
+decomposition = explainer.explain_decomposition(x)  # total, aleatoric and epistemic at once
+explainer.plot(values)                              # bars for tables, the image for images
+```
 
 ## 📖 Documentation with tutorials
 The documentation of ``shapiq`` can be found at https://shapiq.readthedocs.io.

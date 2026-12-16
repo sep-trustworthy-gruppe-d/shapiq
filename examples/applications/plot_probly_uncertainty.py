@@ -37,10 +37,10 @@ name = "facebook/deit-tiny-patch16-224"
 model = ViTForImageClassification.from_pretrained(name).eval()
 rep = representer(dropout(model, p=0.1, shared_mask=True), num_samples=8)
 
-root = Path(__file__).resolve().parents[2] if "__file__" in globals() else Path.cwd()
-photo = ImageOps.fit(
-    Image.open(root / "docs/source/demos/fixlip/assets/elephant.jpg").convert("RGB"), (224, 224)
-)
+asset = Path("docs/source/demos/fixlip/assets/elephant.jpg")  # in the repository, found from here
+here = Path.cwd().resolve()
+root = next(folder for folder in (here, *here.parents) if (folder / asset).exists())
+photo = ImageOps.fit(Image.open(root / asset).convert("RGB"), (224, 224))
 processor = AutoImageProcessor.from_pretrained(name)
 x = processor(photo, do_resize=False, do_center_crop=False, return_tensors="np")["pixel_values"][0]
 
@@ -90,7 +90,7 @@ plt.show()
 # several seeds. The error bars are the standard deviation over the seeds: an effect shorter than
 # its error bar may be noise.
 
-mean, spread = explainer.explain_over_seeds(x, seeds=3)
+mean, spread = explainer.explain_over_seeds(x, seeds=2)
 explainer.plot(mean, photo, spread=spread)
 plt.show()
 

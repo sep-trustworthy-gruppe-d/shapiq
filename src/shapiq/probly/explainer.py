@@ -72,6 +72,7 @@ class ProblyExplainer(Explainer):
         target_class: int | None = None,
         class_names: Sequence[str] | Mapping[int, str] | None = None,
         feature_names: Sequence[str] | None = None,
+        groups: Mapping[str, Sequence[str | int]] | None = None,
         random_state: int | None = None,
         verbose: bool = False,
     ) -> None:
@@ -109,6 +110,9 @@ class ProblyExplainer(Explainer):
                 models, else the class index.
             feature_names: Tables: the names of the columns for the plots. Defaults to the columns
                 of ``data`` if it is a ``pandas.DataFrame``, else the column index.
+            groups: Tables: columns that are one player, by name or index, e.g. the one-hot
+                columns of a category: ``{"color": ["color_red", "color_blue"]}``. The other
+                columns stay players of their own.
             random_state: The seed of the approximator, i.e. which coalitions it samples.
             verbose: Whether to show a progress bar.
 
@@ -140,7 +144,17 @@ class ProblyExplainer(Explainer):
                 )
                 raise ValueError(msg)
             masker = masker or TokenMasker(**image)
-        masker = masker or self._default_masker(data, image)
+        if feature_names is None and hasattr(data, "columns"):  # a pandas DataFrame
+            feature_names = data.columns
+        if feature_names is not None:
+            feature_names = [str(name) for name in feature_names]
+        players = None
+        if groups is not None:
+            if data is None:
+                msg = "groups are columns of a table: pass the table as data."
+                raise ValueError(msg)
+            players, feature_names = _group_players(groups, feature_names, np.shape(data)[-1])
+        masker = masker or self._default_masker(data, image, players)
         if isinstance(masker, TokenMasker) and masker.token_size is None:
             masker.token_size = _token_size(model)
         imputer = ProblyImputer(
@@ -161,15 +175,15 @@ class ProblyExplainer(Explainer):
         self._random_state = random_state
         self._task = task
         self._class_names = class_names if class_names is not None else _id2label(model)
-        if feature_names is None and hasattr(data, "columns"):  # a pandas DataFrame
-            feature_names = data.columns
-        self.feature_names = None if feature_names is None else [str(n) for n in feature_names]
+        self.feature_names = feature_names
         self._prediction: tuple[int, float] | None = None
         self._predicted = False
         self._tokens_checked = False
 
     @staticmethod
-    def _default_masker(data: np.ndarray | None, image: dict[str, Any]) -> Masker:
+    def _default_masker(
+        data: np.ndarray | None, image: dict[str, Any], groups: np.ndarray | None = None
+    ) -> Masker:
         """Choose a masker: regions of images with an image option, else features of a table."""
         baseline = None if data is None else np.asarray(data).mean(axis=0)
         if image:
@@ -180,7 +194,7 @@ class ProblyExplainer(Explainer):
         if baseline.ndim != 1:
             msg = "Data that is not a table (n_samples, n_features) needs a grid or a masker."
             raise ValueError(msg)
-        return FeatureMasker(baseline=baseline)
+        return FeatureMasker(baseline=baseline, groups=groups)
 
     @property
     def _game(self) -> ProblyImputer:
@@ -209,6 +223,18 @@ class ProblyExplainer(Explainer):
         """
         self._fit(x)
         return self._approximate(budget, random_state)
+
+    def explain_X(self, X: Any, **kwargs: Any) -> Sequence[InteractionValues]:
+        """Explain every row of a table (also a ``pandas.DataFrame``), e.g. for the beeswarm plot.
+
+        Args:
+            X: The rows ``(n_samples, n_features)``.
+            **kwargs: Passed to :meth:`shapiq.Explainer.explain_X`, e.g. ``budget`` or ``verbose``.
+
+        Returns:
+            The explanation of every row.
+        """
+        return super().explain_X(np.asarray(X), **kwargs)
 
     def explain_decomposition(
         self,
@@ -327,6 +353,8 @@ class ProblyExplainer(Explainer):
 
     def _fit(self, x: Any) -> None:
         """Set the input of the game; check once that a token mask changes the prediction."""
+        if hasattr(x, "to_numpy"):  # a row of a pandas DataFrame
+            x = x.to_numpy()
         self.imputer.fit(x)
         self._prediction, self._predicted = None, False
         game = self._game
@@ -545,6 +573,21 @@ class ProblyExplainer(Explainer):
         elif not named:
             kwargs["feature_names"] = self.feature_names
         return heatmap_plot(interaction_values, title=title, **kwargs)
+
+
+def _group_players(
+    groups: Mapping[str, Sequence[str | int]], names: list[str] | None, n_columns: int
+) -> tuple[np.ndarray, list[str]]:
+    """The player of every column and the names of the players; ungrouped columns stay alone."""
+    names = names or [str(i) for i in range(n_columns)]
+    group_of = {str(column): str(group) for group, columns in groups.items() for column in columns}
+    unknown = set(group_of) - set(names) - {str(i) for i in range(n_columns)}
+    if unknown:
+        msg = f"groups name unknown columns: {sorted(unknown)}."
+        raise ValueError(msg)
+    labels = [group_of.get(name, group_of.get(str(i), name)) for i, name in enumerate(names)]
+    players = list(dict.fromkeys(labels))  # in the order of the columns
+    return np.array([players.index(label) for label in labels]), players
 
 
 def _model_parts(model: Any) -> Iterator[Any]:

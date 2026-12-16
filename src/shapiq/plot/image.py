@@ -370,7 +370,8 @@ def effects_plot(
     limit = max([*map(abs, effects.values()), 1e-12])
     fig, ax = plt.subplots(figsize=(9, 1.8 + 0.45 * max(len(effects), 1)))
     _draw_effects(ax, effects, names, limit, value_label, errors, unit="features")
-    headline = f"{title}   |   " if title else ""
+    separator = "\n" if prediction is not None else "   |   "  # the prediction is at the top right
+    headline = f"{title}{separator}" if title else ""
     fig.suptitle(
         f"{headline}{interaction_values.index}, baseline value: {interaction_values.baseline_value:.4g}",
         x=0.02,
