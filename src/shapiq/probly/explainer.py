@@ -61,7 +61,8 @@ class ProblyExplainer(Explainer):
         max_order: int = 1,
         batch_size: int = 64,
         seed: int = 0,
-        random_state: int = 0,
+        random_state: int | None = None,
+        verbose: bool = False,
         class_names: Sequence[str] | Mapping[int, str] | None = None,
         feature_names: Sequence[str] | None = None,
     ) -> None:
@@ -82,7 +83,9 @@ class ProblyExplainer(Explainer):
             max_order: The highest interaction order.
             batch_size: Number of coalitions passed to the model at once.
             seed: The torch seed of every call, so that every coalition sees the same random models.
-            random_state: The seed of the approximator, i.e. which coalitions it samples.
+            random_state: The seed of the approximator, i.e. which coalitions it samples. ``None``
+                means ``0``, or the state of a given approximator object.
+            verbose: Whether to show a progress bar, which evaluates the coalitions one by one.
             class_names: The class names for the plots, else the class index.
             feature_names: The names of the players for the plots. Defaults to the columns of
                 ``data`` if it is a ``pandas.DataFrame``, else the player index.
@@ -102,6 +105,7 @@ class ProblyExplainer(Explainer):
         self._imputer = ProblyImputer(
             model, masker, uncertainty=uncertainty, task=task, batch_size=batch_size, seed=seed
         )
+        self._imputer.verbose = verbose
         self._approximator_spec = approximator
         self._random_state = random_state
         self.class_names, self.feature_names = class_names, feature_names
@@ -111,27 +115,34 @@ class ProblyExplainer(Explainer):
         return cast("ProblyImputer", self.imputer)
 
     def set_random_state(self, random_state: int | None = None) -> None:
-        """Set the seed of the approximator, which is created for every explanation."""
+        """Set the seed of the approximator (``None`` keeps it), created for every explanation."""
         if random_state is not None:
             self._random_state = random_state
 
     def explain_function(  # type: ignore[override]
-        self, x: Any, budget: int | None = None
+        self, x: Any, budget: int | None = None, *, random_state: int | None = None
     ) -> InteractionValues:
         """Explain the uncertainty of one input.
 
         Args:
             x: The input, in the form the masker expects.
             budget: Number of coalitions to evaluate. Defaults to ``min(2**n_players, 2048)``.
+            random_state: The seed of the approximator from now on. ``None`` keeps the current one.
 
         Returns:
             The interaction values over the players.
         """
+        self.set_random_state(random_state)
         self._game.fit(x)
         return self._approximate(budget)
 
     def explain_decomposition(
-        self, x: Any, budget: int | None = None, *, probability: bool = False
+        self,
+        x: Any,
+        budget: int | None = None,
+        *,
+        random_state: int | None = None,
+        probability: bool = False,
     ) -> dict[str, InteractionValues]:
         """Explain the total, aleatoric and epistemic uncertainty of one input at once.
 
@@ -142,12 +153,14 @@ class ProblyExplainer(Explainer):
         Args:
             x: The input, in the form the masker expects.
             budget: Number of coalitions to evaluate. Defaults to ``min(2**n_players, 2048)``.
+            random_state: The seed of the approximator from now on. ``None`` keeps the current one.
             probability: Whether to explain the probability of the predicted class as well.
 
         Returns:
             The interaction values by kind, those that probly gives for the method (e.g. only
             ``"total"`` for DUQ).
         """
+        self.set_random_state(random_state)
         game = self._game.fit(x)
         chosen = game.uncertainty
         kinds = [k for k in game.full_values if probability or k != "probability"]
@@ -161,7 +174,12 @@ class ProblyExplainer(Explainer):
         return explanations
 
     def explain_over_seeds(
-        self, x: Any, n_seeds: int = 5, budget: int | None = None
+        self,
+        x: Any,
+        budget: int | None = None,
+        *,
+        n_seeds: int = 5,
+        random_state: int | None = None,
     ) -> tuple[InteractionValues, InteractionValues]:
         """Explain one input with the random models of several seeds: mean and spread.
 
@@ -170,8 +188,9 @@ class ProblyExplainer(Explainer):
 
         Args:
             x: The input, in the form the masker expects.
-            n_seeds: The number of seeds ``0, 1, ...`` of the representer, at least 2.
             budget: Number of coalitions to evaluate per seed.
+            n_seeds: The number of seeds ``0, 1, ...`` of the representer, at least 2.
+            random_state: The seed of the approximator from now on. ``None`` keeps the current one.
 
         Returns:
             The mean and the standard deviation of the interaction values over the seeds.
@@ -182,6 +201,7 @@ class ProblyExplainer(Explainer):
         if n_seeds < 2:
             msg = "explain_over_seeds needs at least two seeds."
             raise ValueError(msg)
+        self.set_random_state(random_state)
         game = self._game.fit(x)
         seed = game.seed
         runs = []
@@ -217,8 +237,10 @@ class ProblyExplainer(Explainer):
             cast("ValidApproximationExplainerIndices", self.index),  # no Moebius or Fourier
             self.max_order,
             n_players,
-            self._random_state,
+            self._random_state or 0,
         )
+        if self._random_state is not None:  # also for a given approximator object
+            self.approximator.set_random_state(random_state=self._random_state)
         budget = min(2**n_players, 2048) if budget is None else budget
         interaction_values = self.approximator(budget=budget, game=self.imputer)
         interaction_values.baseline_value = self.baseline_value

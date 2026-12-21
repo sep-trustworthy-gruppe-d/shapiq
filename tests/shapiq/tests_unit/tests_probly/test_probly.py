@@ -336,3 +336,26 @@ def test_tables_are_named_and_plotted() -> None:
     ivs = explainer.explain_X(data.to_numpy()[:2], random_state=1)
     assert [iv.n_players for iv in ivs] == [N_FEATURES] * 2
     plt.close("all")
+
+
+def test_same_calls_as_the_other_explainers() -> None:
+    """The calls of the TabularExplainer work: a row of a table, random_state and verbose."""
+    from shapiq.approximator import KernelSHAP
+
+    data = np.random.default_rng(1).normal(size=(20, 10))
+    first, other = (
+        ProblyExplainer(LinearEnsemble(), data, index="SV", max_order=1, random_state=state)
+        for state in (1, 2)
+    )
+    values = first.explain(data[:1], budget=50).values  # noqa: PD011 (no DataFrame), shape (1, n_features)
+    assert not np.allclose(other.explain(data[0], budget=50).values, values)
+    again = other.explain(data[0], budget=50, random_state=1)
+    assert np.allclose(again.values, values)
+    for approximator in ("auto", KernelSHAP(n=10, random_state=5)):
+        explainer = ProblyExplainer(
+            LinearEnsemble(), data, approximator=approximator, random_state=None, verbose=True
+        )
+        assert np.allclose(explainer.explain(data[0], budget=50, random_state=1).values, values)
+        ivs = explainer.explain_decomposition(data[0], budget=50, random_state=1)
+        assert np.allclose(ivs["epistemic"].values, values)
+        assert explainer.explain_over_seeds(data[0], 50, n_seeds=2, random_state=1)

@@ -70,6 +70,7 @@ from .interaction_values import InteractionValues, InteractionValuesBatch
 from .plot import (
     bar_plot,
     beeswarm_plot,
+    effects_plot,
     force_plot,
     heatmap_plot,
     image_plot,
@@ -151,6 +152,7 @@ __all__ = [
     "scatter_plot",
     "scatter_2d_plot",
     "image_plot",
+    "effects_plot",
     "heatmap_plot",
     # public utils
     "powerset",
