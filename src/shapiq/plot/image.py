@@ -31,7 +31,6 @@ __all__ = ["effects_plot", "image_plot"]
 _MAX_LABELED_PLAYERS = 16  # the regions are only labeled while the labels stay readable
 _GRAYSCALE_NDIM = 2
 _PAIR = 2
-_AUTO_LINES = 3  # the strongest pairs drawn on the image by default
 _MIN_ALPHA, _MAX_ALPHA = 0.12, 0.6  # the color of weak regions lets the image show through
 
 
@@ -104,16 +103,13 @@ def _draw_regions(
     values: np.ndarray,
     names: Sequence[str],
     limit: float,
-    heading: str,
     colorbar_label: str,
-    focus: int | None = None,
-    focus_value: float = 0.0,
-    compact: bool = False,
+    compact: bool,
 ) -> None:
     """Draw the value of every region over the image and label the regions.
 
-    The ``focus`` region is outlined and labeled with its own effect. ``compact`` labels are nodes
-    as in the network plot (name above, value below), over lighter regions, for the lines.
+    ``compact`` labels are nodes as in the network plot (name above, value below), over lighter
+    regions, for the lines.
     """
     cmap = LinearSegmentedColormap.from_list("image_plot", [BLUE.hex, NEUTRAL.hex, RED.hex])
     ax.imshow(image, cmap="gray" if image.ndim == _GRAYSCALE_NDIM else None)
@@ -134,16 +130,11 @@ def _draw_regions(
         alpha=0.8,
         interpolation="nearest",
     )
-    if focus is not None and (regions == focus).any():
-        ax.contour(regions == focus, levels=[0.5], colors="#333333", linewidths=2.5)
     if len(values) <= _MAX_LABELED_PLAYERS:  # label every region at its center
         centers_x, centers_y, counts = _region_centers(regions, len(values))
         for player in map(int, np.flatnonzero(counts)):
             x, y = centers_x[player], centers_y[player]
-            is_focus = player == focus
-            value = focus_value if is_focus else values[player]
-            text = format_scaled(value, limit)
-            text = f"own {text}" if is_focus else text
+            value = values[player]
             shift = 0.0  # the name above and the value below the center
             if compact:  # a node as in the network plot
                 strength = abs(value) / limit
@@ -154,13 +145,13 @@ def _draw_regions(
                     y,
                     s=diameter**2,
                     color=[strength_color(value, strength)],
-                    edgecolors="black" if is_focus else "white",
+                    edgecolors="white",
                     linewidths=1.5,
                     zorder=6,
                 )
             for label, sign, color, weight in (
                 (names[player], 1, "black", "bold"),
-                (text, -1, _value_color(value), "normal"),
+                (format_scaled(value, limit), -1, _value_color(value), "normal"),
             ):
                 ax.annotate(
                     label,
@@ -176,7 +167,7 @@ def _draw_regions(
                     bbox={"fc": "white", "ec": "none", "alpha": 0.8, "pad": 1.5},
                 )
     ax.set_axis_off()
-    ax.set_title(heading, loc="left", fontsize=12)
+    ax.set_title("Effect of each region", loc="left", fontsize=12)
     scale = ScalarMappable(norm=heat.norm, cmap=cmap)  # the colorbar shows the full colors
     colorbar = fig.colorbar(scale, ax=ax, fraction=0.046, pad=0.02)
     colorbar.set_label(colorbar_label, fontsize=11)
@@ -312,13 +303,12 @@ def _draw_effects(
 def _top_effects(
     interaction_values: InteractionValues,
     top_k: int,
-    spread: InteractionValues | None = None,
-    focus: int | None = None,
+    spread: InteractionValues | None,
 ) -> tuple[dict[tuple[int, ...], float], list[float] | None]:
-    """The ``top_k`` strongest effects (of groups containing ``focus``) and their spread."""
+    """The ``top_k`` strongest effects and their spread."""
     n_players = interaction_values.n_players
     ranked = sorted(
-        (k for k in interaction_values.interaction_lookup if k and (focus is None or focus in k)),
+        filter(None, interaction_values.interaction_lookup),  # without the empty set
         key=lambda k: -abs(interaction_values[k]),
     )
     effects = {key: float(interaction_values[key]) for key in ranked[:top_k]}
@@ -328,6 +318,25 @@ def _top_effects(
         msg = f"spread has {spread.n_players} players, but the explanation has {n_players}."
         raise ValueError(msg)
     return effects, [abs(float(spread[key])) for key in effects]
+
+
+def _finish(
+    fig: Figure,
+    interaction_values: InteractionValues,
+    title: str | None,
+    prediction: Prediction | None,
+    separator: str = "   |   ",
+) -> None:
+    """Add the headline (title, index and baseline value) and the predicted class."""
+    headline = f"{title}{separator}" if title else ""
+    fig.suptitle(
+        f"{headline}{interaction_values.index}, baseline value: {interaction_values.baseline_value:.4g}",
+        x=0.02,
+        ha="left",
+        fontsize=12,
+    )
+    fig.tight_layout()
+    add_prediction(fig, prediction)
 
 
 def effects_plot(
@@ -371,15 +380,7 @@ def effects_plot(
     fig, ax = plt.subplots(figsize=(9, 1.8 + 0.45 * max(len(effects), 1)))
     _draw_effects(ax, effects, names, limit, value_label, errors, unit="features")
     separator = "\n" if prediction is not None else "   |   "  # the prediction is at the top right
-    headline = f"{title}{separator}" if title else ""
-    fig.suptitle(
-        f"{headline}{interaction_values.index}, baseline value: {interaction_values.baseline_value:.4g}",
-        x=0.02,
-        ha="left",
-        fontsize=12,
-    )
-    fig.tight_layout()
-    add_prediction(fig, prediction)
+    _finish(fig, interaction_values, title, prediction, separator)
     if not show:
         return fig, ax
     plt.show()
@@ -396,8 +397,7 @@ def image_plot(
     top_k: int = 8,
     title: str | None = None,
     value_label: str | None = None,
-    interactions: int | None = None,
-    focus: int | None = None,
+    interactions: int = 3,
     prediction: Prediction | None = None,
     spread: InteractionValues | None = None,
     show: bool = False,
@@ -408,7 +408,7 @@ def image_plot(
     region by its first-order value (red positive, blue negative, more intense when stronger) and
     draws the strongest pairwise interactions as lines between the regions; the right plot shows
     the ``top_k`` strongest effects of regions and groups as in the bar plot. Unlike the bar or
-    network plot, it shows *where* the effects are; ``focus`` shows the interactions of one region.
+    network plot, it shows *where* the effects are.
 
     Args:
         interaction_values: The explanation of the regions.
@@ -420,10 +420,7 @@ def image_plot(
         top_k: The number of effects in the bar chart. Defaults to ``8``.
         title: A headline; the index and the baseline value are appended.
         value_label: What the values explain, e.g. ``"uncertainty"``, for the axis and legend.
-        interactions: The number of strongest pairwise interactions drawn as lines (with
-            ``focus``, of the focused region). ``None``: 3, ``0``: none.
-        focus: A region whose interactions are shown: the regions are colored by their interaction
-            with it, and the bar chart shows the groups that contain it. Needs order 2.
+        interactions: The number of strongest pairwise interactions drawn as lines.
         prediction: The predicted class, shown at the top right: a name or ``(name, probability)``.
         spread: The uncertainty of every value (e.g. its standard deviation over several runs),
             drawn as error bars: an effect shorter than its error bar may be noise.
@@ -434,15 +431,13 @@ def image_plot(
         otherwise ``None``.
 
     Raises:
-        ValueError: If the regions do not match the image or the players, ``interactions`` is
-            negative, ``focus`` is no player, ``focus`` is given without pairwise interactions,
-            or ``spread`` has other players.
+        ValueError: If the regions do not match the image or the players, or ``spread`` has other
+            players.
 
     Example:
         >>> iv = explainer.explain(image)  # an explanation with 9 players
         >>> fig, axes = image_plot(iv, image, grid=3, prediction=("crocodile", 0.91))
         >>> fig, axes = image_plot(iv, image, grid=3, interactions=5)  # the 5 strongest pairs
-        >>> fig, axes = image_plot(iv, image, grid=3, focus=4)  # what acts together with region 4
         >>> fig, axes = image_plot(mean, image, grid=3, spread=std)  # with error bars
     """
     n_players = interaction_values.n_players
@@ -450,33 +445,10 @@ def image_plot(
     regions = _get_regions(image, n_players, grid, regions)
     names = player_names(feature_names, n_players)
 
-    if interactions is None:
-        interactions = _AUTO_LINES
-    if interactions < 0:
-        msg = f"interactions must be at least 0, got {interactions}."
-        raise ValueError(msg)
     pairs = {k: float(v) for k, v in interaction_values.interactions.items() if len(k) == _PAIR}
-    if focus is not None:
-        if not 0 <= focus < n_players:
-            msg = f"focus must be a player from 0 to {n_players - 1}, got {focus}."
-            raise ValueError(msg)
-        if not pairs:
-            msg = "focus needs pairwise interactions, e.g. index='k-SII' with max_order=2."
-            raise ValueError(msg)
-        pairs = {k: v for k, v in pairs.items() if focus in k}
-
-    effects, errors = _top_effects(interaction_values, top_k, spread, focus)
     lines = dict(sorted(pairs.items(), key=lambda kv: -abs(kv[1]))[:interactions])
-    what = "interaction value" if value_label is None else f"effect on {value_label}"
-    if focus is None:
-        region_values = np.array([interaction_values[(i,)] for i in range(n_players)])
-        heading, colorbar_label = "Effect of each region", what
-    else:  # the interaction of every region with the focused one
-        region_values = np.array(
-            [interaction_values[(focus, i)] if i != focus else 0.0 for i in range(n_players)]
-        )
-        heading = f"Interactions with region {names[focus]}"
-        colorbar_label = f"interaction with region {names[focus]}"
+    effects, errors = _top_effects(interaction_values, top_k, spread)
+    region_values = np.array([interaction_values[(i,)] for i in range(n_players)])
     limit = max(
         float(np.abs(region_values).max()),
         *map(abs, effects.values()),
@@ -495,24 +467,13 @@ def image_plot(
         values=region_values,
         names=names,
         limit=limit,
-        heading=heading,
-        colorbar_label=colorbar_label,
-        focus=focus,
-        focus_value=interaction_values[(focus,)] if focus is not None else 0.0,
+        colorbar_label="interaction value" if value_label is None else f"effect on {value_label}",
         compact=bool(lines),
     )
     if lines:
         _draw_lines(left, regions, lines, limit, n_players)
     _draw_effects(right, effects, names, limit, value_label, errors)
-    headline = f"{title}   |   " if title else ""
-    fig.suptitle(
-        f"{headline}{interaction_values.index}, baseline value: {interaction_values.baseline_value:.4g}",
-        x=0.02,
-        ha="left",
-        fontsize=12,
-    )
-    fig.tight_layout()
-    add_prediction(fig, prediction)
+    _finish(fig, interaction_values, title, prediction)
 
     if not show:
         return fig, (left, right)

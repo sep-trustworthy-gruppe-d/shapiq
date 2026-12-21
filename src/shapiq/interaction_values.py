@@ -965,7 +965,9 @@ class InteractionValues:
 
         return stacked_bar_plot(self, show=show, **kwargs)
 
-    def plot_heatmap(self, *, show: bool = True, **kwargs: Any) -> tuple[Figure, Axes] | None:
+    def plot_heatmap(
+        self, *, show: bool = True, **kwargs: Any
+    ) -> tuple[Figure, Axes | list[Axes]] | None:
         """Visualize the pairwise interactions of all players as a heatmap.
 
         For arguments, see :func:`shapiq.plot.heatmap.heatmap_plot`.

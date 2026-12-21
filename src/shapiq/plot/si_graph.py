@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from typing import TYPE_CHECKING
 from warnings import warn
 
@@ -16,7 +17,7 @@ from ._config import get_color
 from .utils import add_image_in_center
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Sequence
     from typing import Any
 
     from matplotlib.axes import Axes
@@ -160,9 +161,8 @@ def si_graph_plot(
 
     label_mapping = None  # any sequence (list, tuple, array) or a dict of some players
     if feature_names is not None:
-        label_mapping = (
-            feature_names if hasattr(feature_names, "items") else dict(enumerate(feature_names))
-        )
+        is_mapping = isinstance(feature_names, Mapping)
+        label_mapping = dict(feature_names if is_mapping else enumerate(feature_names))
 
     player_ids = {
         interaction[0]

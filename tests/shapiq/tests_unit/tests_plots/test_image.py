@@ -10,7 +10,6 @@ import pytest
 
 from shapiq.interaction_values import InteractionValues
 from shapiq.plot import image_plot
-from shapiq.plot.utils import format_scaled
 
 
 def make_values(n_players: int, max_order: int = 2) -> InteractionValues:
@@ -67,43 +66,21 @@ def test_interaction_lines(image) -> None:
     assert len(left.lines) == 0  # no pairs to draw
 
 
-def test_focus_shows_the_interactions_with_one_region(image) -> None:
-    iv = make_values(9, max_order=3)
-    _, (left, right) = image_plot(iv, image, grid=3, focus=4, interactions=3)
-    heat = left.images[1].get_array()
-    limit = float(np.abs(heat).max())
-    assert heat[15, 0] == pytest.approx(iv[(3, 4)])  # region 3 shows its interaction with 4
-    assert heat[15, 15] == 0  # the focused region itself
-    assert left.get_title(loc="left") == "Interactions with region 4"
-    assert len(left.lines) == 2 * 3  # only pairs with region 4
-    own = [t.get_text() for t in left.texts if t.get_text().startswith("own ")]
-    assert len(own) == 1  # its own effect
-    assert own[0] in {f"own {format_scaled(iv[(4,)], x)}" for x in (limit, *map(abs, iv.values))}
-    labels = [t.get_text() for t in right.get_yticklabels()]
-    assert all("4" in label for label in labels)  # only groups that contain region 4
-
-
 def test_regions_without_pixels_are_skipped(image) -> None:
     regions = np.zeros((30, 30), int)
     regions[:, 15:] = 2  # player 1 has no pixels
-    _, (left, _) = image_plot(make_values(3), image, regions=regions, interactions=3, focus=1)
-    assert len(left.lines) == 0  # every pair of player 1 has no place on the image
+    _, (left, _) = image_plot(make_values(3), image, regions=regions, interactions=3)
+    assert len(left.lines) == 2  # only the pair (0, 2): player 1 has no place on the image
 
 
 def test_image_plot_invalid_input(image) -> None:
     iv = make_values(9)
-    with pytest.raises(ValueError, match="interactions"):
-        image_plot(iv, image, grid=3, interactions=-1)
-    with pytest.raises(ValueError, match="focus"):
-        image_plot(iv, image, grid=3, focus=9)
-    with pytest.raises(ValueError, match="pairwise"):
-        image_plot(make_values(9, max_order=1), image, grid=3, focus=0)
     with pytest.raises(ValueError, match="grid"):
         image_plot(iv, image, grid=2)
 
 
 def test_plot_image_from_interaction_values(image) -> None:
-    fig, _ = make_values(9).plot_image(image, grid=3, focus=0, show=False)
+    fig, _ = make_values(9).plot_image(image, grid=3, show=False)
     assert isinstance(fig, plt.Figure)
 
 

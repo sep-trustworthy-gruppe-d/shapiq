@@ -58,16 +58,13 @@ def _close_figures():
 
 def test_heatmap_shows_main_effects_and_pairs() -> None:
     iv = make_values(4)
-    fig, ax = heatmap_plot(iv, annotate=True)
+    fig, ax = heatmap_plot(iv)
     assert isinstance(fig, plt.Figure)
     shown = dots(ax)
     assert len(shown) == 10  # 4 first-order values and every pair once, in the lower triangle
     assert (2, 0) in shown
     assert (0, 2) not in shown
-    assert len(labels(ax)) == 10
-    _, ax = heatmap_plot(iv, triangle=False, annotate=True)
-    assert len(dots(ax)) == 16  # the symmetric matrix
-    assert labels(ax)[(0, 2)] == labels(ax)[(2, 0)]
+    assert 0 < len(labels(ax)) < 10  # only the values of the stronger dots
 
 
 def test_stronger_values_get_larger_dots() -> None:
@@ -111,9 +108,9 @@ def test_heatmap_edge_cases() -> None:
         n_players=4,
         baseline_value=0.0,
     )
-    _, ax = heatmap_plot(sparse, annotate=True)
+    _, ax = heatmap_plot(sparse)
     assert labels(ax)[(2, 1)] == "+0.5"
-    assert labels(ax)[(3, 0)] == "0"
+    assert (3, 0) not in labels(ax)
 
 
 @pytest.mark.parametrize("sort", ["index", "importance", "cluster"])
@@ -137,31 +134,20 @@ def test_heatmap_many_players() -> None:
     assert len(ax.get_xticklabels()) == 20
     assert not labels(ax)
     assert any("top 20 of 40" in t.get_text() for t in ax.texts)
-    _, ax = heatmap_plot(iv, max_display=None, annotate=True)
+    _, ax = heatmap_plot(iv, max_display=None)
     assert len(dots(ax)) == 40 * 41 // 2
 
 
 def test_heatmap_options() -> None:
     iv = make_values(3)
     names = ["first feature", "second feature", "third feature"]
-    _, ax = heatmap_plot(iv, feature_names=names, abbreviate=True, title="Title")
+    _, ax = heatmap_plot(iv, feature_names=names, title="Title")
     assert ax.get_title(loc="left") == "Title"
     _, ax = heatmap_plot(iv, feature_names=np.array(names))
     assert ax.get_xticklabels()[0].get_text() == "first feature"
     _, ax = heatmap_plot(iv, feature_names={1: "b"}, value_label="uncertainty")
     assert [t.get_text() for t in ax.get_xticklabels()] == ["0", "b", "2"]
     assert ax.get_legend().get_title().get_text() == "effect on uncertainty"
-    _, ax = heatmap_plot(iv, show_main_effects=False, annotate=False)
-    assert (0, 0) not in dots(ax)
-    assert not labels(ax)
-
-
-def test_heatmaps_side_by_side() -> None:
-    fig, axes = plt.subplots(1, 3)
-    for seed, ax in enumerate(axes):
-        returned_fig, returned_ax = heatmap_plot(make_values(4, seed=seed), ax=ax)
-        assert returned_fig is fig
-        assert returned_ax is ax
 
 
 def test_heatmap_compares_explanations() -> None:
@@ -179,14 +165,14 @@ def test_heatmap_compares_explanations() -> None:
     assert orders[0][0] == "3"  # the order fits both explanations
     # on the shared scale, the values of "total" are small next to 50
     assert max(dots(axes[0]).values()) < 0.2 * max(dots(axes[1]).values())
-    _, axes = heatmap_plot([make_values(3), make_values(3, seed=2)], title="Classes")
+    _, axes = heatmap_plot({"a": make_values(3), "b": make_values(3, seed=2)}, title="Classes")
     assert len(axes) == 2
 
 
 def test_heatmap_own_scales() -> None:
     """share_scale=False gives every explanation its own scale and legend."""
-    ivs = [make_values(4, seed=0), make_values(4, seed=1)]
-    ivs[1][(0,)] = 50.0
+    ivs = {"a": make_values(4, seed=0), "b": make_values(4, seed=1)}
+    ivs["b"][(0,)] = 50.0
     _, axes = heatmap_plot(ivs, share_scale=False)
     assert all(ax.get_legend() is not None for ax in axes)
     largest = [max(dots(ax).values()) for ax in axes]
@@ -195,12 +181,9 @@ def test_heatmap_own_scales() -> None:
 
 def test_heatmap_comparison_errors() -> None:
     with pytest.raises(ValueError, match="same number"):
-        heatmap_plot([make_values(3), make_values(4)])
-    with pytest.raises(ValueError, match="no interaction values"):
-        heatmap_plot([])
-    _, ax = plt.subplots()
-    with pytest.raises(ValueError, match="single explanation"):
-        heatmap_plot([make_values(3), make_values(3)], ax=ax)
+        heatmap_plot({"a": make_values(3), "b": make_values(4)})
+    with pytest.raises(ValueError, match="at least one"):
+        heatmap_plot({})
 
 
 def test_heatmap_from_interaction_values() -> None:
@@ -233,3 +216,10 @@ def test_heatmap_feature_images_and_prediction() -> None:
     assert any("strongest" in t.get_text() for t in ax.texts)
     with pytest.raises(ValueError, match="feature images"):
         heatmap_plot(make_values(4), feature_images=images[:2])
+
+
+def test_long_class_names_are_cut() -> None:
+    fig, _ = heatmap_plot(make_values(3), prediction=("a" * 60, 0.5))
+    badge = next(t.get_text() for t in fig.texts if t.get_gid() == "prediction")
+    assert len(badge) < 70
+    assert "\u2026" in badge

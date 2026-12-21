@@ -5,6 +5,7 @@ from __future__ import annotations
 import warnings
 
 import matplotlib as mpl
+import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 
@@ -17,34 +18,55 @@ import probly.transformation  # noqa: E402
 from probly.method import dropout, ensemble  # noqa: E402
 from probly.representer import Representer, representer  # noqa: E402
 
-from shapiq.probly import CallableMasker, ProblyExplainer, logits_model, uncertainty  # noqa: E402
-from shapiq.probly.plot import player_images  # noqa: E402
+from shapiq.probly import (  # noqa: E402
+    ImageMasker,
+    Masker,
+    ProblyExplainer,
+    TokenMasker,
+    uncertainty,
+)
+from shapiq.probly.measures import class_probabilities  # noqa: E402
+from shapiq.probly.plot import player_crops  # noqa: E402
 
 mpl.use("Agg")
 
 IMAGE_SIZE, GRID, N_CLASSES = 24, 3, 3  # 3 x 3 regions are the players
+TOKEN = 4  # 6 x 6 tokens
+
+
+def tiny_vit() -> transformers.ViTForImageClassification:
+    """A tiny randomly initialized Hugging Face ViT classifier (without a mask token)."""
+    torch.manual_seed(0)
+    config = transformers.ViTConfig(
+        image_size=IMAGE_SIZE,
+        patch_size=TOKEN,
+        hidden_size=16,
+        num_hidden_layers=1,
+        num_attention_heads=2,
+        intermediate_size=32,
+        num_labels=N_CLASSES,
+    )
+    vit = transformers.ViTForImageClassification(config).eval()
+    with torch.no_grad():  # as after training: a black patch is no zero token
+        vit.vit.embeddings.patch_embeddings.projection.bias.normal_(0.0, 1.0)
+    return vit
 
 
 class ViTLogits(torch.nn.Module):
-    """A tiny randomly initialized ViT that returns its logits."""
+    """The tiny ViT, returning its logits."""
 
     def __init__(self) -> None:
         super().__init__()
-        torch.manual_seed(0)
-        config = transformers.ViTConfig(
-            image_size=IMAGE_SIZE,
-            patch_size=4,
-            num_channels=3,
-            hidden_size=16,
-            num_hidden_layers=1,
-            num_attention_heads=2,
-            intermediate_size=32,
-            num_labels=N_CLASSES,
-        )
-        self.vit = transformers.ViTForImageClassification(config).eval()
+        self.vit = tiny_vit()
 
     def forward(self, pixel_values: torch.Tensor) -> torch.Tensor:
         return self.vit(pixel_values=pixel_values).logits
+
+
+@pytest.fixture(autouse=True)
+def _close_figures():
+    yield
+    plt.close("all")
 
 
 @pytest.fixture
@@ -55,67 +77,27 @@ def image() -> np.ndarray:
 
 def test_only_representers_are_accepted() -> None:
     with pytest.raises(TypeError, match="probly representer"):
-        ProblyExplainer(ViTLogits(), grid=GRID)  # a plain model: build its representer first
+        ProblyExplainer(
+            ViTLogits(), masker=ImageMasker(grid=GRID)
+        )  # a plain model: build its representer first
     with pytest.raises(TypeError, match="probly representer"):
-        ProblyExplainer(ensemble(ViTLogits(), num_members=2), grid=GRID)  # the method alone
+        ProblyExplainer(
+            ensemble(ViTLogits(), num_members=2), masker=ImageMasker(grid=GRID)
+        )  # the method alone
 
 
 def test_ensemble_explanation_adds_up_to_the_uncertainty_of_the_image(image) -> None:
     rep = representer(ensemble(ViTLogits(), num_members=3))  # deterministic
     explainer = ProblyExplainer(
-        rep, grid=GRID, uncertainty="total", index="SV", approximator="exact"
+        rep, masker=ImageMasker(grid=GRID), uncertainty="total", index="SV", approximator="exact"
     )
     interaction_values = explainer.explain(image)
     assert interaction_values.n_players == GRID**2
     # the logits are detected and turned into probabilities
     with torch.no_grad():
         logits = rep(torch.as_tensor(image[None])).samples.numpy()
-    full = uncertainty(logits, "total", from_logits=True)[0]
+    full = uncertainty(logits, "total")[0]
     assert interaction_values.values.sum() == pytest.approx(full, abs=1e-5)
-
-
-def test_mc_dropout_representer(image) -> None:
-    rep = representer(dropout(ViTLogits(), p=0.2, shared_mask=True), num_samples=4)
-    explainer = ProblyExplainer(rep, data=image[None], patch_size=8, index="k-SII", max_order=2)
-    interaction_values = explainer.explain(image, budget=2**9)
-    assert np.all(np.isfinite(interaction_values.values))
-    assert explainer.baseline_value >= 0
-
-
-def test_plots_of_image_explanations(image) -> None:
-    rep = representer(ensemble(ViTLogits(), num_members=2))
-    explainer = ProblyExplainer(rep, grid=GRID, index="k-SII", max_order=2)
-    interaction_values = explainer.explain(image, budget=2**9)
-    fig, _ = explainer.plot(interaction_values, top_k=3)
-    assert fig is not None
-    photo = np.zeros((100, 120, 3), np.uint8)  # the original photo, larger than the input
-    fig, _ = explainer.plot(interaction_values, photo)
-    assert fig is not None
-    fig, _ = explainer.plot_network(interaction_values, photo)
-    assert fig is not None
-
-
-def test_plots_with_own_regions(image) -> None:
-    """Any partition of the pixels, e.g. superpixels, is drawn by both plots."""
-    rep = representer(ensemble(ViTLogits(), num_members=2))
-    regions = np.zeros((IMAGE_SIZE, IMAGE_SIZE), int)
-    regions[:, 10:] = 1
-    regions[15:, 10:] = 2  # an L-shaped split into 3 regions
-    explainer = ProblyExplainer(rep, regions=regions, index="k-SII", max_order=2)
-    interaction_values = explainer.explain(image)
-    assert interaction_values.n_players == 3
-    assert explainer.plot(interaction_values)[0] is not None
-    overview, crops = player_images(np.zeros((IMAGE_SIZE, IMAGE_SIZE, 3), np.uint8), regions)
-    assert overview.size == (IMAGE_SIZE, IMAGE_SIZE)
-    assert [crop.size for crop in crops] == [(10, 24), (14, 15), (14, 9)]
-    assert explainer.plot_network(interaction_values)[0] is not None
-
-
-def test_plot_needs_image_players() -> None:
-    rep = representer(ensemble(ViTLogits(), num_members=2))
-    explainer = ProblyExplainer(rep, masker=CallableMasker(2, lambda x, c: x))
-    with pytest.raises(TypeError, match="ImageMasker"):
-        explainer.plot(None, np.zeros((4, 4)))
 
 
 class TokenRepresenter(Representer):
@@ -128,28 +110,25 @@ class TokenRepresenter(Representer):
         return torch.stack([logits, 2 * logits])  # two "models"
 
 
+class TextMasker(Masker):
+    """A masker for other data: every token of a text is a player."""
+
+    def n_players(self, x: dict) -> int:
+        return len(x["input_ids"])
+
+    def mask(self, x: dict, coalition: np.ndarray) -> dict:
+        return {"input_ids": x["input_ids"], "attention_mask": coalition.astype(np.int64)}
+
+
 def test_dict_inputs_of_text_models() -> None:
     torch.manual_seed(0)
     rep = TokenRepresenter(torch.nn.Embedding(10, N_CLASSES))
     tokens = {"input_ids": np.array([1, 5, 7, 2]), "attention_mask": np.ones(4, np.int64)}
 
-    def mask(x: dict, coalition: np.ndarray) -> dict:
-        return {"input_ids": x["input_ids"], "attention_mask": coalition.astype(np.int64)}
-
-    explainer = ProblyExplainer(
-        rep, masker=CallableMasker(4, mask), uncertainty="epistemic", approximator="exact"
-    )
+    explainer = ProblyExplainer(rep, masker=TextMasker(), approximator="exact")
     interaction_values = explainer.explain(tokens)
     assert interaction_values.n_players == 4
     assert np.all(np.isfinite(interaction_values.values))
-
-
-def test_logits_are_detected() -> None:
-    logits = np.random.default_rng(0).normal(size=(5, 4, 3))
-    probs = np.exp(logits) / np.exp(logits).sum(-1, keepdims=True)
-    expected = uncertainty(probs, "total", from_logits=False)
-    np.testing.assert_allclose(uncertainty(logits, "total"), expected)
-    np.testing.assert_allclose(uncertainty(probs, "total"), expected)
 
 
 def _small_cnn(*, softmax: bool = False) -> torch.nn.Module:
@@ -225,19 +204,13 @@ def test_every_probly_method(method, kind) -> None:
     make_model, representer_kwargs = METHODS[method]
     rep = representer(make_model(), **representer_kwargs)
     x = np.random.default_rng(0).normal(size=(3, 8, 8)).astype(np.float32)
-    explainer = ProblyExplainer(rep, grid=2, uncertainty=kind, approximator="exact")
+    explainer = ProblyExplainer(
+        rep, masker=ImageMasker(grid=2), uncertainty=kind, approximator="exact"
+    )
     values = explainer.explain(x).values
     np.testing.assert_allclose(values, explainer.explain(x).values)
     full = explainer.imputer(np.ones((1, 4), bool))[0] + explainer.baseline_value
     assert values.sum() == pytest.approx(full, abs=1e-5)
-
-
-def test_seed_none_draws_new_random_models(image) -> None:
-    rep = representer(probly.method.dropout(ViTLogits(), p=0.5, shared_mask=True), num_samples=4)
-    seeded = ProblyExplainer(rep, grid=GRID, uncertainty="total", approximator="exact")
-    np.testing.assert_allclose(seeded.explain(image).values, seeded.explain(image).values)
-    unseeded = ProblyExplainer(rep, grid=GRID, uncertainty="total", approximator="exact", seed=None)
-    assert not np.allclose(unseeded.explain(image).values, unseeded.explain(image).values)
 
 
 def test_laplace_representer_with_distribution_samples() -> None:
@@ -265,58 +238,9 @@ def test_the_model_keeps_its_training_mode(image) -> None:
     members = list(rep.predictor)
     for member in members:
         member.train()
-    explainer = ProblyExplainer(rep, grid=GRID, approximator="exact")
+    explainer = ProblyExplainer(rep, masker=ImageMasker(grid=GRID), approximator="exact")
     explainer.explain(image)
     assert all(member.training for member in members)
-
-
-def test_plots_show_the_prediction(image) -> None:
-    """The predicted class and its mean probability are shown at the top right of all plots."""
-    model = ViTLogits()
-    model.vit.config.id2label = {0: "cat", 1: "dog", 2: "bird"}
-    rep = representer(ensemble(model, num_members=2))
-    explainer = ProblyExplainer(rep, grid=GRID, index="k-SII", max_order=2, approximator="exact")
-    interaction_values = explainer.explain(image)
-    with torch.no_grad():
-        logits = rep(torch.as_tensor(image[None])).samples.numpy()  # (members, 1, classes)
-    probs = (np.exp(logits) / np.exp(logits).sum(-1, keepdims=True)).mean(axis=0)[0]
-    index, probability = explainer.prediction
-    assert index == probs.argmax()
-    assert probability == pytest.approx(probs.max(), abs=1e-6)
-    text = f"prediction: {['cat', 'dog', 'bird'][index]} (p = {probability:.1%})"
-    assert explainer.prediction_text() == text
-
-    badge = f"predicted class: {['cat', 'dog', 'bird'][index]}  ({probability:.1%})"
-
-    def shown(fig) -> list[str]:
-        return [t.get_text() for t in fig.texts if t.get_gid() == "prediction"]
-
-    fig, _ = explainer.plot(interaction_values, title="mine")
-    assert fig._suptitle.get_text().startswith("mine   |   ")
-    assert shown(fig) == [badge]
-    fig, _ = explainer.plot_network(interaction_values, title="mine")
-    assert fig._suptitle.get_text() == "mine"
-    assert shown(fig) == [badge]
-    fig, axes = explainer.plot_heatmap(explainer.explain_decomposition(image))
-    assert shown(fig) == [badge]
-    assert axes[0].artists  # the regions of the image label the rows and columns
-    for plot in (explainer.plot, explainer.plot_network, explainer.plot_heatmap):
-        fig, _ = plot(interaction_values, show_prediction=False)
-        assert shown(fig) == []
-
-
-def test_class_names_and_other_representations() -> None:
-    """Dirichlet distributions and credal sets give their probabilities; names can be passed."""
-    x = np.random.default_rng(0).normal(size=(3, 8, 8)).astype(np.float32)
-    for method in ("evidential", "conformal", "dropout"):
-        make_model, representer_kwargs = METHODS[method]
-        rep = representer(make_model(), **representer_kwargs)
-        explainer = ProblyExplainer(rep, grid=2, approximator="exact", class_names=["a", "b", "c"])
-        explainer.explain(x)
-        index, probability = explainer.prediction
-        assert 0 <= index < N_CLASSES
-        assert 0 < probability <= 1
-        assert explainer.prediction_text().startswith(f"prediction: {'abc'[index]} (p = ")
 
 
 def _cnn_with_own_dropout() -> torch.nn.Module:
@@ -337,13 +261,14 @@ def _cnn_with_own_dropout() -> torch.nn.Module:
         lambda m: representer(dropout(m, p=0.1, shared_mask=True), num_samples=4),
         lambda m: representer(probly.method.dropconnect(m, p=0.1), num_samples=4),
         lambda m: representer(probly.method.sngp(m), num_samples=4),  # random draws per input
+        lambda m: representer(dropout(m, p=0.1), num_samples=4),  # one mask per input
     ],
 )
 def test_predictions_do_not_depend_on_the_batch(make) -> None:
     """Own dropout layers share their mask; per-input random draws are predicted one by one."""
     model = _cnn_with_own_dropout()
     rep = make(model)
-    explainer = ProblyExplainer(rep, grid=2, uncertainty="total")
+    explainer = ProblyExplainer(rep, masker=ImageMasker(grid=2), uncertainty="total")
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         explainer.explain(np.random.default_rng(1).normal(size=(3, 8, 8)), budget=4)
@@ -363,11 +288,11 @@ def test_predictions_do_not_depend_on_the_batch(make) -> None:
 
 def test_random_draws_per_input_are_detected() -> None:
     rep = representer(probly.method.sngp(_small_cnn()), num_samples=4)
-    explainer = ProblyExplainer(rep, grid=2, approximator="exact")
+    explainer = ProblyExplainer(rep, masker=ImageMasker(grid=2), approximator="exact")
     with pytest.warns(UserWarning, match="predicted alone"):
         explainer.explain(np.random.default_rng(0).normal(size=(3, 8, 8)))
     rep = representer(dropout(_small_cnn(), p=0.2, shared_mask=True), num_samples=4)
-    explainer = ProblyExplainer(rep, grid=2, approximator="exact")
+    explainer = ProblyExplainer(rep, masker=ImageMasker(grid=2), approximator="exact")
     with warnings.catch_warnings():
         warnings.simplefilter("error")  # no warning: shared masks do not depend on the batch
         explainer.explain(np.random.default_rng(0).normal(size=(3, 8, 8)))
@@ -385,49 +310,183 @@ def test_methods_with_some_uncertainties(method, available) -> None:
     """Only the uncertainties that probly gives for the method are explained."""
     rep = representer(getattr(probly.method, method)(_small_cnn()))
     x = np.random.default_rng(0).normal(size=(3, 8, 8)).astype(np.float32)
-    explainer = ProblyExplainer(rep, grid=2, approximator="exact", uncertainty=available[0])
+    explainer = ProblyExplainer(
+        rep, masker=ImageMasker(grid=2), approximator="exact", uncertainty=available[0]
+    )
     assert list(explainer.explain_decomposition(x)) == available
     assert np.isfinite(explainer.explain(x).values).all()
     # DUQ gives kernel values per class, no probabilities: no prediction in the plots
     assert (explainer.prediction is None) == (method == "duq")
     missing = next(kind for kind in ("total", "aleatoric", "epistemic") if kind not in available)
-    with pytest.raises(ValueError, match=f"only '{available[0]}'"):
-        ProblyExplainer(rep, grid=2, approximator="exact", uncertainty=missing).explain(x)
+    with pytest.raises(ValueError, match="gives only"):
+        ProblyExplainer(
+            rep, masker=ImageMasker(grid=2), approximator="exact", uncertainty=missing
+        ).explain(x)
 
 
-@pytest.mark.parametrize("method", ["dirichlet_exp_activation", "conformal"])
-def test_transformers_model_with_methods_that_add_a_layer(image, method) -> None:
-    """logits_model gives the logits of a transformers model to methods that add a layer."""
-    vit = logits_model(ViTLogits().vit)
-    if method == "conformal":
-        from probly.calibrator import calibrate
-
-        model = probly.method.conformal_total_variation(
-            torch.nn.Sequential(vit, torch.nn.Softmax(-1))
-        )
-        data = torch.randn(8, 3, IMAGE_SIZE, IMAGE_SIZE), torch.randint(0, N_CLASSES, (8,))
-        model = calibrate(model, 0.1, data[1], data[0])
-    else:
-        model = probly.transformation.dirichlet_exp_activation(vit)
-    explainer = ProblyExplainer(representer(model), grid=GRID, approximator="exact")
-    assert np.isfinite(explainer.explain(image).values).all()
-    assert explainer.prediction_text().startswith("prediction: LABEL_")
+# --- tokens of vision transformers --------------------------------------------------------------
 
 
-def test_errors_of_the_representer_are_explained(image) -> None:
-    rep = representer(probly.transformation.dirichlet_exp_activation(ViTLogits().vit))
-    explainer = ProblyExplainer(rep, grid=GRID)
-    with pytest.raises(RuntimeError, match="logits_model"):
-        explainer.explain(image)
+def test_token_masker_groups_tokens(image) -> None:
+    masker = TokenMasker(TOKEN, grid=3)
+    players = masker.token_players(image)
+    assert players.shape == (6, 6)
+    assert masker.n_players(image) == 9
+    assert players[0, 0] == players[1, 1] == 0
+    assert players[5, 5] == 8
+    pixels = masker.player_regions(image)  # the plots see every pixel in its token's player
+    assert pixels.shape == (IMAGE_SIZE, IMAGE_SIZE)
+    assert np.array_equal(pixels[::TOKEN, ::TOKEN], players)
+    masked = masker.mask(image, np.arange(9) == 0)
+    assert np.array_equal(masked["pixel_values"], image)
+    hidden = masked["bool_masked_pos"]
+    assert hidden.shape == (36,)
+    assert not hidden[0]  # token (0, 0) belongs to the present player 0
+    assert hidden.sum() == 36 - 4
 
 
-def test_network_plot_without_any_effect() -> None:
+def test_token_masker_regions_and_errors(image) -> None:
+    regions = np.zeros((IMAGE_SIZE, IMAGE_SIZE), dtype=int)
+    regions[:, IMAGE_SIZE // 2 :] = 1
+    masker = TokenMasker(TOKEN, regions=regions)
+    assert masker.n_players(image) == 2
+    assert masker.token_players(image)[0].tolist() == [0, 0, 0, 1, 1, 1]
+    with pytest.raises(ValueError, match="does not split"):
+        TokenMasker(7, grid=2).n_players(image)
+    with pytest.raises(ValueError, match="center"):
+        TokenMasker(TOKEN, grid=7).n_players(image)
+    tiny = np.zeros((IMAGE_SIZE, IMAGE_SIZE), dtype=int)
+    tiny[0, 0] = 1  # no token center in player 1
+    with pytest.raises(ValueError, match="center"):
+        TokenMasker(TOKEN, regions=tiny).n_players(image)
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda: representer(ensemble(tiny_vit(), num_members=2, reset_params=False)),
+        lambda: representer(dropout(tiny_vit(), p=0.2, shared_mask=True), num_samples=3),
+    ],
+)
+def test_explainer_masks_tokens(image, make) -> None:
+    """Absent regions become the (zero) mask token; the model keeps no mask token afterwards."""
+    rep = make()
+    kwargs = {"uncertainty": "total", "approximator": "exact"}
+    explainer = ProblyExplainer(rep, masker=TokenMasker(TOKEN, grid=3), **kwargs)
+    tokens = explainer.explain(image)
+    assert tokens.values.sum() == pytest.approx(explainer.imputer.full_values["total"], abs=1e-5)
+    assert np.allclose(explainer.explain(image).values, tokens.values)  # deterministic
+    models = rep.predictor if isinstance(rep.predictor, list | tuple) else [rep.predictor]
+    embeddings = [m for model in models for m in model.modules() if hasattr(m, "mask_token")]
+    assert embeddings
+    assert all(m.mask_token is None for m in embeddings)
+    pixels = ProblyExplainer(rep, masker=ImageMasker(grid=3), **kwargs)
+    assert not np.allclose(pixels.explain(image).values, tokens.values)  # another game
+    assert explainer.plot(tokens)[0] is not None  # the regions of the tokens on the image
+
+
+# --- the prediction and the spread over seeds ---------------------------------------------------
+
+
+def test_probability_explains_the_prediction(image) -> None:
+    rep = representer(ensemble(ViTLogits(), num_members=2))
+    explainer = ProblyExplainer(
+        rep, masker=ImageMasker(grid=2), uncertainty="probability", approximator="exact"
+    )
+    interaction_values = explainer.explain(image)
+    with torch.no_grad():
+        probs = class_probabilities(rep(torch.as_tensor(image[None])).samples)[0]
+    name, probability = explainer.prediction
+    assert name == f"class {probs.argmax()}"
+    assert probability == pytest.approx(probs.max(), abs=1e-6)
+    # the Shapley values add up to the probability of the predicted class
+    assert interaction_values.values.sum() == pytest.approx(probability, abs=1e-5)
+    _, (_, right) = explainer.plot(interaction_values)
+    assert right.get_xlabel() == f"effect on p({name})"
+    # the decomposition gives the same, and labels every panel by what it explains
+    ivs = explainer.explain_decomposition(image, probability=True)
+    assert list(ivs) == ["total", "aleatoric", "epistemic", "probability"]
+    assert np.allclose(ivs["probability"].values, interaction_values.values)
+    assert explainer.imputer.uncertainty == "probability"  # restored
+    _, axes = explainer.plot_heatmap(ivs)
+    legends = [ax.get_legend().get_title().get_text() for ax in axes]  # own scales
+    assert legends == ["effect on uncertainty"] * 3 + [f"effect on p({name})"]
+    _, axes = explainer.plot_heatmap({"mean": interaction_values, "other": interaction_values})
+    assert axes[-1].get_legend().get_title().get_text() == f"effect on p({name})"
+
+
+def test_probability_needs_class_probabilities() -> None:
+    rep = representer(ensemble(torch.nn.Linear(4, 1), num_members=2))
+    data = np.random.default_rng(0).normal(size=(9, 4)).astype(np.float32)
+    explainer = ProblyExplainer(rep, data, task="regression", uncertainty="probability")
+    with pytest.raises(ValueError, match="gives only"):
+        explainer.explain(data[0])
+    explainer = ProblyExplainer(rep, data, task="regression", approximator="exact")
+    values = explainer.explain(data[0]).values
+    assert values.sum() == pytest.approx(explainer.imputer.full_values["epistemic"])
+    assert explainer.prediction is None
+    with pytest.raises(ValueError, match="single output"):
+        ProblyExplainer(rep, data).explain(data[0])  # as a classifier
+
+
+def test_explain_over_seeds(image) -> None:
+    rep = representer(dropout(ViTLogits(), p=0.3, shared_mask=True), num_samples=3)
+    kwargs = {"masker": ImageMasker(grid=2), "uncertainty": "total", "approximator": "exact"}
+    runs = [ProblyExplainer(rep, seed=seed, **kwargs).explain(image).values for seed in range(3)]
+    explainer = ProblyExplainer(rep, seed=7, **kwargs)
+    mean, spread = explainer.explain_over_seeds(image, n_seeds=3)
+    assert np.allclose(mean.values, np.mean(runs, axis=0))
+    assert np.allclose(spread.values, np.std(runs, axis=0, ddof=1))
+    assert spread.values.max() > 0  # other masks, other values
+    assert explainer.imputer.seed == 7  # restored
+    fixed = ProblyExplainer(representer(ensemble(ViTLogits(), num_members=2)), **kwargs)
+    assert np.allclose(fixed.explain_over_seeds(image, n_seeds=2)[1].values, 0)  # nothing random
+    with pytest.raises(ValueError, match="two seeds"):
+        fixed.explain_over_seeds(image, n_seeds=1)
+
+
+# --- plots --------------------------------------------------------------------------------------
+
+
+def test_plots_of_images(image) -> None:
+    """The plots draw the regions on the input or a photo of any size, with the prediction."""
+    rep = representer(ensemble(ViTLogits(), num_members=2))
+    explainer = ProblyExplainer(
+        rep,
+        masker=ImageMasker(grid=GRID),
+        index="k-SII",
+        max_order=2,
+        class_names=["cat", "dog", "bird"],
+    )
+    interaction_values = explainer.explain(image)
+    name, probability = explainer.prediction
+    badge = f"predicted class: {name}  ({probability:.1%})"
+    photo = np.zeros((100, 120, 3), np.uint8)
+    for plot in (explainer.plot, explainer.plot_heatmap):
+        for picture in (None, photo, photo[..., 0]):
+            fig, _ = plot(interaction_values, picture)
+            assert [t.get_text() for t in fig.texts if t.get_gid() == "prediction"] == [badge]
+        fig, _ = plot(interaction_values, prediction=None)
+        assert not [t for t in fig.texts if t.get_gid() == "prediction"]
+    _, ax = explainer.plot_heatmap(interaction_values)
+    assert ax.artists  # the regions of the image label the rows and columns
+
+
+def test_crops_of_own_regions() -> None:
+    regions = np.zeros((24, 24), int)
+    regions[:, 10:] = 1
+    regions[15:, 10:] = 2  # an L-shaped split into 3 regions
+    crops = player_crops(np.zeros((24, 24, 3), np.uint8), regions)
+    assert [crop.shape for crop in crops] == [(24, 10, 3), (15, 14, 3), (9, 14, 3)]
+
+
+def test_plots_without_any_effect() -> None:
     """Identical members: every value is zero, the plots still work."""
     model = _small_cnn()
     rep = representer(ensemble(model, num_members=2, reset_params=False))
-    for member in rep.predictor:
-        member.load_state_dict(model.state_dict())
-    explainer = ProblyExplainer(rep, grid=2, uncertainty="epistemic", index="k-SII", max_order=2)
+    explainer = ProblyExplainer(rep, masker=ImageMasker(grid=2), index="k-SII", max_order=2)
     interaction_values = explainer.explain(np.random.default_rng(0).normal(size=(3, 8, 8)))
-    assert explainer.plot_network(interaction_values)[0] is not None
+    assert np.allclose(interaction_values.values, 0)
     assert explainer.plot(interaction_values)[0] is not None
+    assert explainer.plot_heatmap(interaction_values)[0] is not None
+    assert interaction_values.plot_network(show=False) is not None

@@ -21,8 +21,7 @@ from sklearn.datasets import load_breast_cancer
 from sklearn.model_selection import train_test_split
 
 from shapiq.plot import bar_plot, beeswarm_plot
-from shapiq.probly import ProblyExplainer, uncertainty
-from shapiq.probly.representer import representer_predict_samples
+from shapiq.probly import FeatureMasker, ProblyExplainer, uncertainty
 
 # %%
 # A Small Network, Made Uncertainty-Aware with probly
@@ -72,10 +71,11 @@ explainer = ProblyExplainer(
     approximator="exact",
     class_names=classes,
 )
-epistemic = uncertainty(representer_predict_samples(rep)(X_test.to_numpy()), "epistemic")
+with torch.no_grad():
+    epistemic = uncertainty(rep(torch.tensor(X_test.to_numpy())).samples, "epistemic")
 row = X_test.iloc[int(epistemic.argmax())]
-mean, spread = explainer.explain_over_seeds(row, seeds=5)
-print(explainer.prediction_text())
+mean, spread = explainer.explain_over_seeds(row, n_seeds=5)
+print(explainer.prediction)
 explainer.plot(mean, spread=spread, title="Epistemic uncertainty")
 
 # %%
@@ -90,11 +90,11 @@ explainer.plot_heatmap(explainer.explain_decomposition(row, probability=True))
 # Which Columns Make the Model Uncertain Overall?
 # ------------------------------------------------
 # :meth:`~shapiq.probly.ProblyExplainer.explain_X` explains many rows. The bar plot shows the mean
-# absolute effect of every column and group on the uncertainty, the beeswarm plot how the value of
+# absolute effect of every column and pair on the uncertainty, the beeswarm plot how the value of
 # a column relates to its effect.
 
 rows = X_test.iloc[:40]
-explanations = explainer.explain_X(rows)
+explanations = explainer.explain_X(rows.to_numpy())
 names = explainer.feature_names
 bar_plot(explanations, feature_names=names, abbreviate=False)
 beeswarm_plot(explanations, rows, feature_names=names, abbreviate=False, show=False)
@@ -103,10 +103,12 @@ beeswarm_plot(explanations, rows, feature_names=names, abbreviate=False, show=Fa
 # Group Related Columns
 # ---------------------
 # Radius, perimeter and area all measure the size of a cell, so they share their effect.
-# ``groups`` makes them one player (as for the one-hot columns of a category).
+# The ``groups`` of a :class:`~shapiq.probly.FeatureMasker` give the player of every column, so
+# columns become one player (as for the one-hot columns of a category).
 
-size = ["mean radius", "mean perimeter", "mean area"]
-grouped = ProblyExplainer(rep, data=background, groups={"size": size}, class_names=classes)
+players = ["size", "texture", "smoothness", "compactness", "concavity", "concave points"]
+masker = FeatureMasker(background.mean(), groups=[0, 1, 0, 0, 2, 3, 4, 5])
+grouped = ProblyExplainer(rep, masker=masker, feature_names=players, class_names=classes)
 grouped.plot(grouped.explain(row), title="Epistemic uncertainty, size as one player")
 
 # %%

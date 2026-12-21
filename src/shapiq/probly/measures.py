@@ -3,34 +3,30 @@
 from __future__ import annotations
 
 import contextlib
-import sys
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
+import torch
+from probly.quantification import quantify
+from probly.representation import Representation
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator
+    from collections.abc import Iterable, Iterator
 
 UncertaintyKind = Literal["total", "aleatoric", "epistemic"]
-ValueKind = Literal["total", "aleatoric", "epistemic", "probability"]
-"""What a game explains: an uncertainty, or the probability of a class."""
 Task = Literal["classification", "regression"]
 
+KINDS: tuple[UncertaintyKind, ...] = ("total", "aleatoric", "epistemic")
 _PREDS_NDIM = 3  # (n_samples, n_inputs, n_outputs)
-_KINDS = ("total", "aleatoric", "epistemic")
 
 __all__ = [
+    "KINDS",
     "Task",
-    "UnavailableUncertaintyError",
     "UncertaintyKind",
-    "ValueKind",
     "class_probabilities",
+    "uncertainties",
     "uncertainty",
 ]
-
-
-class UnavailableUncertaintyError(ValueError):
-    """probly gives this kind of uncertainty not for the method (e.g. DUQ gives only a total one)."""
 
 
 def to_numpy(a: Any) -> np.ndarray:  # noqa: ANN401
@@ -39,14 +35,10 @@ def to_numpy(a: Any) -> np.ndarray:  # noqa: ANN401
 
 
 @contextlib.contextmanager
-def fixed_seed(seed: int | None, devices: Iterable[Any] = ()) -> Iterator[None]:
-    """Run with this torch seed and restore the random state afterwards (``None``: no seed)."""
-    torch = sys.modules.get("torch")
-    if torch is None or seed is None:
-        yield
-        return
-    devices = sorted({d for d in devices if d.type != "cpu"}, key=str)
-    with torch.random.fork_rng(devices=devices, device_type=devices[0].type if devices else "cuda"):
+def fixed_seed(seed: int, devices: Iterable[torch.device] = ()) -> Iterator[None]:
+    """Run with this torch seed and restore the random state afterwards."""
+    gpus: list[Any] = sorted({d for d in devices if d.type != "cpu"}, key=str)
+    with torch.random.fork_rng(devices=gpus, device_type=gpus[0].type if gpus else "cuda"):
         torch.manual_seed(seed)
         yield
 
@@ -57,92 +49,71 @@ def _entropy(p: np.ndarray) -> np.ndarray:
     return -np.sum(p * np.log(p), axis=-1)
 
 
-def _softmax(logits: np.ndarray) -> np.ndarray:
-    e = np.exp(logits - logits.max(axis=-1, keepdims=True))
+def _sample_probabilities(preds: np.ndarray) -> np.ndarray:
+    """The probabilities of samples that are probabilities (they sum to one) or else logits."""
+    if preds.shape[-1] == 1:
+        msg = (
+            "The classifier has a single output, so its classes are unknown. Return two: the "
+            "probabilities [1 - p, p], or the logits [0, z]."
+        )
+        raise ValueError(msg)
+    if np.all(preds >= 0) and np.allclose(preds.sum(axis=-1), 1.0, atol=1e-3):
+        return preds
+    e = np.exp(preds - preds.max(axis=-1, keepdims=True))
     return e / e.sum(axis=-1, keepdims=True)
 
 
-def _probabilities(preds: np.ndarray, from_logits: bool | None) -> np.ndarray:  # noqa: FBT001
-    """Probabilities of samples that are logits or probabilities (``None``: detect it)."""
-    if from_logits is None:  # probabilities are non-negative and sum to one
-        from_logits = not (np.all(preds >= 0) and np.allclose(preds.sum(-1), 1.0, atol=1e-4))
-    return _softmax(preds) if from_logits else preds
-
-
-def is_probly_representation(preds: Any) -> bool:  # noqa: ANN401
-    """Whether ``preds`` is a probly representation, e.g. a Dirichlet distribution or credal set."""
-    module = sys.modules.get("probly.representation")
-    return module is not None and isinstance(preds, module.Representation)
-
-
-def _distribution_probabilities(representation: Any) -> Any:  # noqa: ANN401
-    """The class probabilities of a probly representation (of its mean, barycenter, ...) or None."""
-    for candidate in (
-        lambda: representation,
-        lambda: representation.mean,
-        lambda: representation.barycenter,
-        lambda: representation.softmax,  # e.g. DDU
-    ):
-        try:
-            return candidate().probabilities
-        except (AttributeError, NotImplementedError, TypeError):
-            continue
-    return None
-
-
-def class_probabilities(
-    preds: Any,  # noqa: ANN401
-    *,
-    from_logits: bool | None = None,
-) -> np.ndarray | None:
+def class_probabilities(preds: Any) -> np.ndarray | None:  # noqa: ANN401
     """Return the mean class probabilities per input, ``(n_inputs, n_classes)``.
 
     Args:
-        preds: Repeated predictions ``(n_samples, n_inputs, n_classes)`` (probabilities or logits),
-            or a probly representation such as a Dirichlet distribution or a credal set.
-        from_logits: Whether the predictions are logits. ``None`` detects it.
+        preds: Predictions of a classifier, as for :func:`uncertainty`.
 
     Returns:
-        The probabilities averaged over the samples, or ``None`` if the representation gives none.
+        The probabilities averaged over the samples (of the mean or barycenter of another
+        representation), or ``None`` if the representation gives none.
     """
-    if is_probly_representation(preds):
-        probs = _distribution_probabilities(preds)
-        return None if probs is None else to_numpy(probs).reshape(-1, probs.shape[-1])
+    if not isinstance(preds, Representation):
+        return _sample_probabilities(to_numpy(preds)).mean(axis=0)
+    for name in (None, "mean", "barycenter", "softmax"):  # Dirichlet, credal set, DDU
+        try:
+            probs = (preds if name is None else getattr(preds, name)).probabilities
+        except (AttributeError, NotImplementedError, TypeError):
+            continue
+        return to_numpy(probs).reshape(-1, probs.shape[-1])
+    return None
+
+
+def uncertainties(preds: Any, task: Task = "classification") -> dict[str, np.ndarray]:  # noqa: ANN401
+    """Return the uncertainties of :func:`uncertainty` by kind, those that probly gives."""
+    if isinstance(preds, Representation):
+        device = getattr(preds, "device", None)
+        # some decompositions draw random numbers (and compute their values lazily): fix the seed
+        with fixed_seed(0, [] if device is None else [device]):
+            decomposition = quantify(preds)
+            values = {kind: getattr(decomposition, kind, None) for kind in KINDS}
+        return {k: to_numpy(v).reshape(-1) for k, v in values.items() if v is not None}
+
     preds = to_numpy(preds)
     if preds.ndim != _PREDS_NDIM:
-        return None
-    return _probabilities(preds, from_logits).mean(axis=0)
-
-
-def _probly_uncertainty(representation: Any, kind: str) -> np.ndarray:  # noqa: ANN401
-    """The uncertainty of a probly representation per input, from ``probly.quantification``.
-
-    Some decompositions draw random numbers (e.g. Monte Carlo bounds of a credal set): they run
-    with a fixed seed, so that every coalition is quantified alike.
-    """
-    from probly.quantification import quantify
-
-    device = getattr(representation, "device", None)
-    with fixed_seed(0, [] if device is None else [device]):
-        decomposition = quantify(representation)
-        value = getattr(decomposition, kind, None)  # computed lazily: inside the seed
-    if value is None:
-        available = [name for name in _KINDS if hasattr(decomposition, name)]
-        msg = (
-            f"probly gives no {kind!r} uncertainty for a {type(representation).__name__}, only "
-            f"{', '.join(map(repr, available)) or 'none of total, aleatoric and epistemic'}. "
-            "Choose one of these with uncertainty=..."
-        )
-        raise UnavailableUncertaintyError(msg)
-    return to_numpy(value).reshape(-1)
+        msg = f"preds needs the shape (n_samples, n_inputs, n_outputs), got {preds.shape}."
+        raise ValueError(msg)
+    if task == "classification":
+        probs = _sample_probabilities(preds)
+        total, aleatoric = _entropy(probs.mean(axis=0)), _entropy(probs).mean(axis=0)
+        return {"total": total, "aleatoric": aleatoric, "epistemic": total - aleatoric}
+    if task == "regression":
+        epistemic = preds[..., 0].var(axis=0)
+        aleatoric = preds[..., 1].mean(axis=0) if preds.shape[-1] > 1 else np.zeros_like(epistemic)
+        return {"total": epistemic + aleatoric, "aleatoric": aleatoric, "epistemic": epistemic}
+    msg = f"task must be 'classification' or 'regression', got {task!r}."
+    raise ValueError(msg)
 
 
 def uncertainty(
     preds: Any,  # noqa: ANN401
-    kind: UncertaintyKind | Callable[[np.ndarray], np.ndarray] = "epistemic",
+    kind: UncertaintyKind = "epistemic",
     task: Task = "classification",
-    *,
-    from_logits: bool | None = None,
 ) -> np.ndarray:
     """Compute one uncertainty value per input from repeated predictions.
 
@@ -153,46 +124,20 @@ def uncertainty(
     distribution of an evidential model) are decomposed by ``probly.quantification.quantify``.
 
     Args:
-        preds: Predictions ``(n_samples, n_inputs, n_outputs)``: class probabilities or logits, or
-            the mean and optionally the variance for regression. Or a probly representation.
-        kind: ``"total"``, ``"aleatoric"``, ``"epistemic"``, or a function mapping ``preds`` to
-            one value per input.
+        preds: Predictions ``(n_samples, n_inputs, n_outputs)``: class probabilities or logits
+            (detected), or the mean and optionally the variance for regression. Or a probly
+            representation.
+        kind: ``"total"``, ``"aleatoric"`` or ``"epistemic"``.
         task: ``"classification"`` or ``"regression"``.
-        from_logits: Whether classification outputs are logits. ``None`` treats them as logits
-            unless they are probabilities (non-negative and summing to one).
 
     Returns:
         The uncertainty per input, shape ``(n_inputs,)``.
 
     Raises:
-        ValueError: If the shape, ``kind`` or ``task`` is invalid.
+        ValueError: If the shape or ``task`` is invalid, or probly does not give this ``kind``.
     """
-    if is_probly_representation(preds):
-        return to_numpy(kind(preds)) if callable(kind) else _probly_uncertainty(preds, kind)
-    preds = to_numpy(preds)
-    if preds.ndim == _PREDS_NDIM - 1:  # a single output per input
-        preds = preds[..., None]
-    if preds.ndim != _PREDS_NDIM:
-        msg = f"preds needs the shape (n_samples, n_inputs, n_outputs), got {preds.shape}."
-        raise ValueError(msg)
-    if callable(kind):
-        return to_numpy(kind(preds)).reshape(-1)
-
-    if task == "classification":
-        probs = _probabilities(preds, from_logits)
-        total = _entropy(probs.mean(axis=0))
-        aleatoric = _entropy(probs).mean(axis=0)
-        epistemic = total - aleatoric
-    elif task == "regression":
-        epistemic = preds[..., 0].var(axis=0)
-        aleatoric = preds[..., 1].mean(axis=0) if preds.shape[-1] > 1 else np.zeros_like(epistemic)
-        total = epistemic + aleatoric
-    else:
-        msg = f"task must be 'classification' or 'regression', got {task!r}."
-        raise ValueError(msg)
-
-    values = {"total": total, "aleatoric": aleatoric, "epistemic": epistemic}
+    values = uncertainties(preds, task)
     if kind not in values:
-        msg = f"kind must be one of {list(values)} or a callable, got {kind!r}."
+        msg = f"kind must be one of {list(values)} for these predictions, got {kind!r}."
         raise ValueError(msg)
     return values[kind]

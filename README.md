@@ -205,7 +205,8 @@ from probly.representer import representer
 from shapiq.probly import ProblyExplainer
 
 rep = representer(dropout(model, p=0.2, shared_mask=True), num_samples=32)
-explainer = ProblyExplainer(rep, data=X_train, index="k-SII", max_order=2)  # or grid=3 for images
+explainer = ProblyExplainer(rep, data=X_train, index="k-SII", max_order=2)
+# images: ProblyExplainer(rep, masker=ImageMasker(grid=3), ...)
 values = explainer.explain(x)                       # the epistemic uncertainty by default
 decomposition = explainer.explain_decomposition(x)  # total, aleatoric and epistemic at once
 explainer.plot(values)                              # bars for tables, the image for images

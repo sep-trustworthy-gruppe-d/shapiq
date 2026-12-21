@@ -1,15 +1,10 @@
-# ruff: noqa: ANN401
-"""Images of the players for the network plot of shapiq."""
+"""The regions of an image for the plots of the explainer."""
 
 from __future__ import annotations
 
-from typing import Any
-
 import numpy as np
 
-from shapiq.plot.image import _outline, _region_centers
-
-__all__ = ["player_images", "resize_regions"]
+__all__ = ["player_crops", "resize_regions"]
 
 _FADE = 0.7  # how much the pixels of other players fade to white in the crop of a player
 
@@ -18,43 +13,19 @@ def resize_regions(regions: np.ndarray, height: int, width: int) -> np.ndarray:
     """Scale the player of every pixel to an image of another size (nearest pixel)."""
     rows = np.arange(height) * regions.shape[0] // height
     cols = np.arange(width) * regions.shape[1] // width
-    return regions[rows[:, None], cols[None, :]]
+    return regions[np.ix_(rows, cols)]
 
 
-def player_images(image: np.ndarray, regions: np.ndarray) -> tuple[Any, list[Any]]:
-    """Return the image with the numbered outlines of the players and the crop of every player.
-
-    Args:
-        image: The image, ``(height, width[, 3])``.
-        regions: The player of every pixel, ``(height, width)``, numbered from 0 as in the plots
-            of shapiq.
-
-    Returns:
-        The overview image and one crop per player (its bounding box, other players faded).
-    """
-    from PIL import Image, ImageDraw, ImageFont
-
-    def label(picture: Any, text: str, xy: tuple[float, float]) -> None:
-        font = ImageFont.load_default(size=max(14, min(picture.size) // 8))
-        ImageDraw.Draw(picture).text(
-            xy, text, fill="white", font=font, stroke_width=2, stroke_fill="black", anchor="mm"
-        )
-
-    pixels = np.asarray(Image.fromarray(np.asarray(image)).convert("RGB"))
-    n_players = int(regions.max()) + 1
+def player_crops(image: np.ndarray, regions: np.ndarray) -> list[np.ndarray]:
+    """Return the bounding box of every player in the image ``(H, W[, 3])``, other players faded."""
+    if image.ndim == regions.ndim:  # grayscale
+        image = np.stack([image] * 3, axis=-1)
     crops = []
-    for player in range(n_players):
+    for player in range(int(regions.max()) + 1):
         ys, xs = np.nonzero(regions == player)
         box = (slice(ys.min(), ys.max() + 1), slice(xs.min(), xs.max() + 1))
-        inside = (regions[box] == player)[..., None]
-        faded = pixels[box] * (1 - _FADE) + 255 * _FADE
-        crop = Image.fromarray(np.where(inside, pixels[box], faded).astype(np.uint8))
-        label(crop, str(player), (crop.width / 2, crop.height / 2))
-        crops.append(crop)
-
-    outline = _outline(regions)[..., None]  # pixels next to another player
-    overview = Image.fromarray(np.where(outline, 255, pixels).astype(np.uint8))
-    centers_x, centers_y, _ = _region_centers(regions, n_players)
-    for player in range(n_players):
-        label(overview, str(player), (centers_x[player], centers_y[player]))
-    return overview, crops
+        faded = image[box] * (1 - _FADE) + 255 * _FADE
+        crops.append(
+            np.where((regions[box] == player)[..., None], image[box], faded).astype(np.uint8)
+        )
+    return crops
